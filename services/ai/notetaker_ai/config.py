@@ -1,0 +1,147 @@
+"""App paths and user settings (stored as JSON; API keys go to the OS keychain)."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+APP_NAME = "NoteTaker"
+
+
+def data_dir() -> Path:
+    override = os.environ.get("NOTETAKER_DATA_DIR")
+    if override:
+        base = Path(override)
+    elif os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / APP_NAME
+    else:
+        base = Path.home() / ".notetaker"
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "meetings").mkdir(exist_ok=True)
+    return base
+
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "audio": {
+        "online_mic": None,          # device id; None = system default
+        "in_person_mic": None,
+        "capture_system_audio": True,
+        "noise_suppression": True,
+        "auto_switch_new_mic": True,
+        "default_meeting_type": "online",  # online | in_person
+    },
+    "engines": {
+        "stt": "local",              # local | cloud
+        "diarization": "local",      # local | cloud
+        "report": "cloud",           # local | cloud
+    },
+    "local": {
+        "live_model": "base.en",     # faster-whisper model for live pass
+        "refine_model": "small.en",  # faster-whisper model for post-meeting pass (medium.en / large-v3 on GPU)
+        "device": "auto",            # auto | cpu | cuda
+        "diarization_model": "pyannote/speaker-diarization-community-1",
+        "embedding_model": "pyannote/wespeaker-voxceleb-resnet34-LM",
+        "ollama_url": "http://localhost:11434",
+        "ollama_model": "llama3.1:8b",
+    },
+    "cloud": {
+        "stt_provider": "deepgram",
+        "deepgram_model": "nova-3",
+        "report_provider": "anthropic",
+        "anthropic_model": "claude-haiku-5-5",
+    },
+    "voices": {
+        "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice
+    },
+}
+
+SECRET_NAMES = ("deepgram_api_key", "anthropic_api_key", "huggingface_token")
+
+
+def _merge(base: dict, override: dict) -> dict:
+    out = deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+class Settings:
+    """Thread-safe settings store. Secrets are kept in the OS keychain when available."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or (data_dir() / "settings.json")
+        self._lock = threading.Lock()
+        self._data = DEFAULT_SETTINGS
+        if self.path.exists():
+            try:
+                self._data = _merge(DEFAULT_SETTINGS, json.loads(self.path.read_text("utf-8")))
+            except (OSError, ValueError):
+                self._data = deepcopy(DEFAULT_SETTINGS)
+
+    def all(self) -> dict:
+        with self._lock:
+            data = deepcopy(self._data)
+        data["secrets_set"] = {name: bool(self.secret(name)) for name in SECRET_NAMES}
+        return data
+
+    def get(self, section: str, key: str, default: Any = None) -> Any:
+        with self._lock:
+            return self._data.get(section, {}).get(key, default)
+
+    def update(self, patch: dict) -> dict:
+        secrets = patch.pop("secrets", None) or {}
+        with self._lock:
+            self._data = _merge(self._data, {k: v for k, v in patch.items() if k in DEFAULT_SETTINGS})
+            self.path.write_text(json.dumps(self._data, indent=2), "utf-8")
+        for name, value in secrets.items():
+            if name in SECRET_NAMES:
+                self.set_secret(name, value)
+        return self.all()
+
+    # --- secrets -----------------------------------------------------------
+    def secret(self, name: str) -> str | None:
+        env = os.environ.get(name.upper())
+        if env:
+            return env
+        try:
+            import keyring
+
+            return keyring.get_password(APP_NAME, name)
+        except Exception:  # keyring backend missing (e.g. headless Linux)
+            return self._file_secrets().get(name)
+
+    def set_secret(self, name: str, value: str | None) -> None:
+        try:
+            import keyring
+
+            if value:
+                keyring.set_password(APP_NAME, name, value)
+            else:
+                try:
+                    keyring.delete_password(APP_NAME, name)
+                except Exception:
+                    pass
+            return
+        except Exception:
+            secrets = self._file_secrets()
+            if value:
+                secrets[name] = value
+            else:
+                secrets.pop(name, None)
+            p = self.path.with_name("secrets.json")
+            p.write_text(json.dumps(secrets), "utf-8")
+
+    def _file_secrets(self) -> dict:
+        p = self.path.with_name("secrets.json")
+        if p.exists():
+            try:
+                return json.loads(p.read_text("utf-8"))
+            except ValueError:
+                return {}
+        return {}

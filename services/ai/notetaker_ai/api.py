@@ -1,0 +1,269 @@
+"""HTTP + WebSocket API used by the desktop UI. Listens on 127.0.0.1 only and requires a per-launch token."""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import os
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from . import __version__
+from .export import export as export_file
+from .service import Service
+
+log = logging.getLogger(__name__)
+
+
+class StartBody(BaseModel):
+    title: str = "Untitled meeting"
+    mode: Literal["online", "in_person"] = "online"
+    device_id: str | None = None
+    capture_system: bool | None = None
+
+
+class PauseBody(BaseModel):
+    paused: bool
+
+
+class BookmarkBody(BaseModel):
+    note: str = "Bookmark"
+
+
+class TestBody(BaseModel):
+    device_id: str | None = None
+
+
+class MeetingPatch(BaseModel):
+    title: str | None = None
+
+
+class SpeakerPatch(BaseModel):
+    name: str | None = None
+    remember: bool | None = None
+
+
+class ActionPatch(BaseModel):
+    text: str | None = None
+    owner_id: str | None = None
+    due: str | None = None
+    done: bool | None = None
+
+
+def create_app(service: Service | None = None, token: str | None = None) -> FastAPI:
+    svc = service or Service()
+    token = token if token is not None else os.environ.get("NOTETAKER_TOKEN", "")
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        svc.shutdown()
+
+    app = FastAPI(title="NoteTaker AI service", version=__version__, lifespan=lifespan)
+    app.state.service = svc
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    def authorized(headers, query) -> bool:
+        if not token:
+            return True
+        given = headers.get("x-notetaker-token") or query.get("token") or ""
+        return hmac.compare_digest(given, token)
+
+    @app.middleware("http")
+    async def auth(request: Request, call_next):
+        if request.method != "OPTIONS" and request.url.path != "/health" \
+                and not authorized(request.headers, request.query_params):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    def fail(e: Exception, code: int = 400):
+        raise HTTPException(status_code=code, detail=str(e))
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "version": __version__}
+
+    # --- settings & devices -------------------------------------------------
+    @app.get("/settings")
+    def get_settings():
+        return svc.settings.all()
+
+    @app.put("/settings")
+    def put_settings(patch: dict):
+        return svc.settings.update(patch)
+
+    @app.get("/devices")
+    def devices():
+        try:
+            return svc.devices()
+        except Exception as e:
+            fail(e, 500)
+
+    @app.post("/devices/test")
+    def test_start(body: TestBody):
+        try:
+            svc.start_test(body.device_id)
+        except Exception as e:
+            fail(e)
+        return {"ok": True}
+
+    @app.delete("/devices/test")
+    def test_stop():
+        svc.stop_test()
+        return {"ok": True}
+
+    # --- recording ------------------------------------------------------------
+    @app.get("/recording")
+    def rec_status():
+        return svc.status()
+
+    @app.post("/recording")
+    def rec_start(body: StartBody):
+        try:
+            return svc.start_recording(body.title, body.mode, body.device_id, body.capture_system)
+        except Exception as e:
+            fail(e, 409 if "already" in str(e) else 400)
+
+    @app.post("/recording/pause")
+    def rec_pause(body: PauseBody):
+        try:
+            return svc.pause(body.paused)
+        except RuntimeError as e:
+            fail(e, 409)
+
+    @app.post("/recording/bookmarks")
+    def rec_bookmark(body: BookmarkBody):
+        try:
+            return svc.bookmark(body.note)
+        except RuntimeError as e:
+            fail(e, 409)
+
+    @app.post("/recording/stop")
+    def rec_stop():
+        try:
+            return svc.stop_recording()
+        except RuntimeError as e:
+            fail(e, 409)
+
+    # --- meetings ---------------------------------------------------------------
+    @app.get("/meetings")
+    def meetings(q: str = "", filter: str = "all"):
+        rows = svc.db.list_meetings(q, filter)
+        for r in rows:
+            r["progress"] = svc.progress.get(r["id"])
+        return rows
+
+    def detail_or_404(mid: str) -> dict:
+        d = svc.db.meeting_detail(mid)
+        if not d:
+            raise HTTPException(404, "meeting not found")
+        d["progress"] = svc.progress.get(mid)
+        d["has_audio"] = svc.playback_path(mid) is not None
+        return d
+
+    @app.get("/meetings/{mid}")
+    def meeting(mid: str):
+        return detail_or_404(mid)
+
+    @app.patch("/meetings/{mid}")
+    def patch_meeting(mid: str, body: MeetingPatch):
+        detail_or_404(mid)
+        if body.title is not None:
+            svc.db.update_meeting(mid, title=body.title.strip() or "Untitled meeting")
+        return detail_or_404(mid)
+
+    @app.delete("/meetings/{mid}")
+    def delete_meeting(mid: str):
+        try:
+            svc.delete_meeting(mid)
+        except RuntimeError as e:
+            fail(e, 409)
+        return {"ok": True}
+
+    @app.post("/meetings/{mid}/reprocess")
+    def reprocess(mid: str):
+        detail_or_404(mid)
+        svc.enqueue(mid)
+        return {"ok": True}
+
+    @app.get("/meetings/{mid}/audio")
+    def audio(mid: str):
+        p = svc.playback_path(mid)
+        if not p:
+            raise HTTPException(404, "no audio")
+        return FileResponse(p, media_type="audio/ogg" if p.suffix == ".opus" else "audio/wav")
+
+    @app.get("/meetings/{mid}/export")
+    def export(mid: str, format: Literal["pdf", "docx", "md"] = Query("pdf")):
+        d = detail_or_404(mid)
+        out = export_file(d, format, Path(tempfile.mkdtemp(prefix="notetaker-export-")))
+        media = {"pdf": "application/pdf", "md": "text/markdown",
+                 "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[format]
+        return FileResponse(out, media_type=media, filename=out.name)
+
+    # --- speakers, voices, action items ------------------------------------------
+    @app.patch("/speakers/{sid}")
+    def patch_speaker(sid: str, body: SpeakerPatch):
+        try:
+            return svc.rename_speaker(sid, body.name, body.remember)
+        except KeyError as e:
+            fail(e, 404)
+
+    @app.get("/voices")
+    def voices():
+        return svc.db.voice_people()
+
+    @app.delete("/voices/{person_id}")
+    def delete_voice(person_id: str):
+        svc.db.delete_profile(person_id)
+        return {"ok": True}
+
+    @app.patch("/action-items/{aid}")
+    def patch_action(aid: str, body: ActionPatch):
+        fields = {}
+        if body.text is not None:
+            fields["text"] = body.text
+        if body.due is not None:
+            fields["due"] = body.due or None
+        if body.done is not None:
+            fields["status"] = "done" if body.done else "open"
+        if "owner_id" in body.model_fields_set:
+            fields["owner_id"] = body.owner_id or None
+        row = svc.db.update_action(aid, **fields)
+        if not row:
+            raise HTTPException(404, "action item not found")
+        return row
+
+    # --- live events --------------------------------------------------------------
+    @app.websocket("/ws")
+    async def ws(socket: WebSocket):
+        if not authorized(socket.headers, socket.query_params):
+            await socket.close(code=4401)
+            return
+        await socket.accept()
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=500)
+
+        def push(event: dict) -> None:
+            loop.call_soon_threadsafe(lambda: q.full() or q.put_nowait(event))
+
+        unsubscribe = svc.subscribe(push)
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(q.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    event = {"type": "status", **svc.status()}
+                await socket.send_json(event)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            unsubscribe()
+
+    return app
