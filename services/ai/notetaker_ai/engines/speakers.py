@@ -40,12 +40,24 @@ class PyannoteDiarizer:
         except ImportError as e:
             raise EngineError("Local speaker recognition needs pyannote.audio (install the 'local-ai' extras) "
                               "or switch Speaker recognition to Cloud in Settings.") from e
+        if not self.hf_token:
+            raise EngineError("Speaker recognition is not set up yet: add a free Hugging Face token in Settings "
+                              f"and accept the terms for {self.model} on huggingface.co. Until then speakers are "
+                              "separated by microphone vs. system audio only.")
         with self._lock:
             if self.model not in self._cache:
                 try:
-                    p = Pipeline.from_pretrained(self.model, token=self.hf_token)
-                except TypeError:  # pyannote 3.x uses use_auth_token
-                    p = Pipeline.from_pretrained(self.model, use_auth_token=self.hf_token)
+                    try:
+                        p = Pipeline.from_pretrained(self.model, token=self.hf_token)
+                    except TypeError:  # pyannote 3.x uses use_auth_token
+                        p = Pipeline.from_pretrained(self.model, use_auth_token=self.hf_token)
+                except Exception as e:
+                    msg = str(e)
+                    if "401" in msg or "403" in msg or "gated" in msg.lower() or "restricted" in msg.lower():
+                        raise EngineError(f"Hugging Face refused access to {self.model}. Open "
+                                          f"https://huggingface.co/{self.model}, accept the terms while signed in, "
+                                          "and check the token in Settings.") from e
+                    raise EngineError(f"Could not load the speaker model {self.model}: {msg[:200]}") from e
                 if p is None:
                     raise EngineError("Could not load the diarization model. Add a Hugging Face token in Settings "
                                       f"and accept the terms for {self.model} on huggingface.co.")
@@ -54,9 +66,9 @@ class PyannoteDiarizer:
             return self._cache[self.model]
 
     def diarize(self, audio: np.ndarray, *, num_speakers: int | None = None) -> Diarization:
+        pipeline = self._pipeline()  # checks the token first, before loading PyTorch
         import torch
 
-        pipeline = self._pipeline()
         kwargs = {"num_speakers": num_speakers} if num_speakers else {}
         out = pipeline({"waveform": torch.from_numpy(audio[None, :].astype(np.float32)), "sample_rate": SR}, **kwargs)
         annotation = getattr(out, "speaker_diarization", out)  # 4.x returns an object, 3.x an Annotation

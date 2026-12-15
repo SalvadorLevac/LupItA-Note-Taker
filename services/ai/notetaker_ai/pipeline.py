@@ -128,8 +128,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         try:
             num = None
             turns = engines.diarizer().diarize(audio, num_speakers=num).turns
-        except EngineError as e:
-            warnings.append(str(e))
+        except Exception as e:  # missing token, gated model, download failure: never lose the meeting
+            warnings.append(str(e) if isinstance(e, EngineError) else f"Speaker recognition failed: {e}")
             log.warning("diarization unavailable, using track energy: %s", e)
             turns = TrackEnergyDiarizer(tracks).diarize(audio).turns
         if not turns and words:

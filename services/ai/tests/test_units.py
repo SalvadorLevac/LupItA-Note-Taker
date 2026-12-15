@@ -114,3 +114,42 @@ def test_missing_cuda_libraries_fall_back_to_cpu(monkeypatch):
     assert out.text == "hello" and loaded == ["cuda", "cpu"]
     stt.LocalWhisperSTT("small.en", "auto").transcribe(np.zeros(16000, np.float32))
     assert loaded[-1] == "cpu"  # later models go straight to the CPU
+
+
+def test_diarizer_failure_never_fails_the_meeting(tmp_path):
+    """A gated/unauthorized pyannote download (401) must fall back, not fail processing (seen on Windows)."""
+    import time as _t
+
+    from fastapi.testclient import TestClient
+    from fakes import FakeBackend, FakeEngines
+    from notetaker_ai.api import create_app
+    from notetaker_ai.config import Settings
+    from notetaker_ai.engines.speakers import PyannoteDiarizer
+    from notetaker_ai.engines.base import EngineError
+    from notetaker_ai.service import Service
+
+    class Gated:
+        def diarize(self, audio, num_speakers=None):
+            raise OSError("401 Client Error. Cannot access gated repo for url https://huggingface.co/...")
+
+    eng = FakeEngines()
+    eng.diarizer = lambda: Gated()
+    s = Service(root=tmp_path, settings=Settings(tmp_path / "s.json"), engines=eng, backend=FakeBackend())
+    c = TestClient(create_app(s, token=""))
+    c.post("/recording", json={"mode": "online"})
+    _t.sleep(2.5)
+    mid = c.post("/recording/stop").json()["id"]
+    for _ in range(100):
+        d = c.get(f"/meetings/{mid}").json()
+        if d["meeting"]["status"] in ("ready", "error"):
+            break
+        _t.sleep(0.1)
+    assert d["meeting"]["status"] == "ready" and "401" in d["meeting"]["error"]
+    assert d["segments"] and d["summary"]
+    s.shutdown()
+    try:
+        PyannoteDiarizer("pyannote/x", None).diarize(np.zeros(10, np.float32))
+    except EngineError as e:
+        assert "Hugging Face token" in str(e)
+    else:
+        raise AssertionError("expected a clear message when no token is set")
