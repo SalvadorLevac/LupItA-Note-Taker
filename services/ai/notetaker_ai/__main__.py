@@ -20,7 +20,14 @@ def main() -> None:
     log_file = data_dir() / "service.log"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(log_file, encoding="utf-8")])
-    app = create_app(token=args.token)
+    log = logging.getLogger("notetaker_ai")
+    print(f"NoteTaker AI service starting… (log file: {log_file})", flush=True)
+    try:
+        app = create_app(token=args.token)
+    except Exception:
+        log.exception("The service could not start")
+        raise
+    print(f"Ready: http://127.0.0.1:{args.port}  (keep this window open; Ctrl+C to stop)", flush=True)
     # 127.0.0.1 only: the service is never reachable from the network
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
