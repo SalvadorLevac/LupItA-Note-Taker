@@ -21,6 +21,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(log_file, encoding="utf-8")])
     log = logging.getLogger("notetaker_ai")
+    from .engines.stt import register_nvidia_dlls
+
+    register_nvidia_dlls()
     print(f"NoteTaker AI service starting… (log file: {log_file})", flush=True)
     try:
         app = create_app(token=args.token)

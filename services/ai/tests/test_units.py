@@ -79,3 +79,38 @@ def test_track_energy_fallback():
 
 def test_resample_length():
     assert len(resample(np.zeros(48_000, np.float32), 48_000)) == SR
+
+
+def test_missing_cuda_libraries_fall_back_to_cpu(monkeypatch):
+    """An NVIDIA GPU without cuBLAS/cuDNN installed must not break transcription (seen on a real Windows PC)."""
+    import sys
+    import types
+
+    from notetaker_ai.engines import stt
+
+    loaded = []
+
+    class Seg:
+        def __init__(self):
+            self.text, self.start, self.end, self.words = " hello", 0.0, 0.5, None
+
+    class FakeWhisper:
+        def __init__(self, name, device, compute_type):
+            loaded.append(device)
+            self.device = device
+
+        def transcribe(self, audio, **kw):
+            def gen():
+                if self.device == "cuda":  # faster-whisper fails lazily, while iterating
+                    raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+                yield Seg()
+            return gen(), None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeWhisper))
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: 1))
+    monkeypatch.setattr(stt, "_cuda_broken", False)
+    monkeypatch.setattr(stt.LocalWhisperSTT, "_cache", {})
+    out = stt.LocalWhisperSTT("base.en", "auto").transcribe(np.zeros(16000, np.float32), live=True)
+    assert out.text == "hello" and loaded == ["cuda", "cpu"]
+    stt.LocalWhisperSTT("small.en", "auto").transcribe(np.zeros(16000, np.float32))
+    assert loaded[-1] == "cpu"  # later models go straight to the CPU

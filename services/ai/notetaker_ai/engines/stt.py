@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import sys
 import threading
 import wave
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -15,11 +18,38 @@ from .base import EngineError, Transcript, Word
 log = logging.getLogger(__name__)
 
 
+_cuda_broken = False  # set when an NVIDIA GPU exists but its CUDA libraries cannot be loaded
+
+
+def register_nvidia_dlls() -> None:
+    """On Windows, make the CUDA 12 libraries from the optional 'gpu' extra (nvidia-cublas-cu12,
+    nvidia-cudnn-cu12) loadable, so GPU transcription works without a system-wide CUDA install."""
+    if sys.platform != "win32":
+        return
+    for base in map(Path, sys.path):
+        nvidia = base / "nvidia"
+        if not nvidia.is_dir():
+            continue
+        for bin_dir in nvidia.glob("*/bin"):
+            try:
+                os.add_dll_directory(str(bin_dir))
+            except (OSError, AttributeError):
+                pass
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+
+
+def is_cuda_library_error(e: BaseException) -> bool:
+    msg = str(e).lower()
+    return any(k in msg for k in ("cublas", "cudnn", "cudart", "cuda driver", "cuda failed", "libcuda", "cuda error"))
+
+
 def _device_and_compute(device: str) -> tuple[str, str]:
     if device == "cpu":
         return "cpu", "int8"
     if device == "cuda":
         return "cuda", "float16"
+    if _cuda_broken:
+        return "cpu", "int8"
     try:
         import ctranslate2
 
@@ -72,6 +102,21 @@ class LocalWhisperSTT:
             return self._cache[key]
 
     def transcribe(self, audio: np.ndarray, *, live: bool = False) -> Transcript:
+        try:
+            return self._transcribe(audio, live)
+        except RuntimeError as e:
+            # An NVIDIA GPU was found but CUDA 12 libraries (cuBLAS/cuDNN) are missing: use the CPU from now on.
+            global _cuda_broken
+            if self.device != "auto" or _cuda_broken or not is_cuda_library_error(e):
+                raise
+            log.warning("GPU transcription unavailable (%s); switching to CPU. Install the 'gpu' extra to use the GPU.", e)
+            with self._cache_lock:
+                _cuda_broken = True
+                for key in [k for k in self._cache if k[1] == "cuda"]:
+                    self._cache.pop(key, None)
+            return self._transcribe(audio, live)
+
+    def _transcribe(self, audio: np.ndarray, live: bool) -> Transcript:
         model = self._model()
         segments, _info = model.transcribe(
             audio.astype(np.float32), language="en", word_timestamps=True,
@@ -80,7 +125,7 @@ class LocalWhisperSTT:
         )
         words: list[Word] = []
         texts: list[str] = []
-        for seg in segments:
+        for seg in segments:  # segments is lazy: CUDA errors surface here, inside the try above
             texts.append(seg.text.strip())
             if seg.words:
                 words += [Word(w.start, w.end, w.word.strip()) for w in seg.words if w.word.strip()]

@@ -24,6 +24,8 @@ local-ai = [
   "pyannote.audio>=3.3",
   "torch>=2.2",
 ]
+# NVIDIA GPU speed-up for local transcription on Windows (CUDA 12 runtime libraries; no CUDA install needed)
+gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"]
 test = ["pytest>=8"]
 
 [project.scripts]
