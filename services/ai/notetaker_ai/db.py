@@ -88,6 +88,7 @@ MIGRATIONS = [
     ("summaries", "sections_json", "TEXT"),
     ("meetings", "language", "TEXT"),
     ("topics", "points_json", "TEXT"),
+    ("topics", "summary", "TEXT"),
     ("decisions", "status", "TEXT NOT NULL DEFAULT 'decided'"),
 ]
 
@@ -271,9 +272,10 @@ class DB:
                     c.execute("INSERT INTO decisions(id,meeting_id,text,source_ms,status) VALUES (?,?,?,?,?)",
                               (new_id(), mid, d["text"], d.get("source_ms"), d.get("status") or "decided"))
                 for t in report.get("topics", []):
-                    c.execute("INSERT INTO topics(id,meeting_id,name,start_ms,end_ms,points_json) VALUES (?,?,?,?,?,?)",
+                    c.execute("INSERT INTO topics(id,meeting_id,name,start_ms,end_ms,points_json,summary)"
+                              " VALUES (?,?,?,?,?,?,?)",
                               (new_id(), mid, t["name"], t.get("start_ms"), t.get("end_ms"),
-                               json.dumps(t.get("points") or [])))
+                               json.dumps(t.get("points") or []), t.get("summary") or None))
 
     def meeting_detail(self, mid: str) -> dict | None:
         m = self.meeting(mid)

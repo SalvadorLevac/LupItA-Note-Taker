@@ -276,6 +276,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                         <path d="M9 6l6 6-6 6" />
                       </svg>
                     </button>
+                    {isOpen && t.summary && <p className="topic-summary"><Rich text={t.summary} /></p>}
                     {isOpen && (t.points?.length ? (
                       <ul className="topic-points">
                         {t.points.map((p, i) => (
@@ -289,7 +290,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                           </li>
                         ))}
                       </ul>
-                    ) : (
+                    ) : !t.summary && (
                       <div className="small muted" style={{ padding: "2px 0 10px 4px" }}>
                         <button className="ts topic-ts" onClick={() => seek(t.start_ms)}>{fmt(t.start_ms)}</button> – {fmt(t.end_ms)}
                       </div>

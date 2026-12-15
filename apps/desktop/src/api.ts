@@ -69,7 +69,7 @@ export interface MeetingDetail {
   summary: { text: string; engine: string | null; model: string | null; sections: { title: string; content: string }[] } | null;
   action_items: ActionItem[];
   decisions: { id: string; text: string; source_ms: number | null; status?: "decided" | "pending" }[];
-  topics: { id: string; name: string; start_ms: number | null; end_ms: number | null;
+  topics: { id: string; name: string; start_ms: number | null; end_ms: number | null; summary?: string | null;
             points: { text: string; source_ms: number | null }[] }[];
   bookmarks: { id: string; at_ms: number; note: string }[];
   progress: string | null;

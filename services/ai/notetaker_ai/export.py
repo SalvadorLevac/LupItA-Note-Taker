@@ -52,6 +52,7 @@ def view_model(detail: dict) -> dict:
         "decisions": [{"text": d["text"], "time": _ts(d["source_ms"]),
                        "pending": (d.get("status") or "decided") == "pending"} for d in detail["decisions"]],
         "topics": [{"name": t["name"], "range": f"{_ts(t['start_ms'])}–{_ts(t['end_ms'])}",
+                    "summary": t.get("summary") or "",
                     "points": [{"text": p["text"], "time": _ts(p["source_ms"]) if p.get("source_ms") is not None else ""}
                                for p in t.get("points") or []]} for t in detail["topics"]],
         "speakers": [names[s["id"]] for s in detail["speakers"]],
@@ -81,6 +82,8 @@ def to_markdown(detail: dict) -> str:
         out += ["_None._"]
     for t in v["topics"]:
         out += [f"### {t['name']} ({t['range']})", ""]
+        if t["summary"]:
+            out += [t["summary"], ""]
         out += [f"- {_with_time(p['text'], p['time'])}" for p in t["points"]]
         out += [""]
     out += ["", "## Transcript", ""]
@@ -134,6 +137,8 @@ def to_docx(detail: dict, path: Path) -> None:
         doc.add_paragraph("None.")
     for t in v["topics"]:
         doc.add_heading(f"{t['name']} ({t['range']})", level=2)
+        if t["summary"]:
+            docx_rich(doc.add_paragraph(), t["summary"])
         for pt in t["points"]:
             p = doc.add_paragraph(style="List Bullet")
             if pt["time"]:
@@ -194,6 +199,8 @@ def to_pdf(detail: dict, path: Path) -> None:
         story.append(Paragraph("None.", body))
     for t in v["topics"]:
         story.append(Paragraph(e(f"{t['name']} ({t['range']})"), h3))
+        if t["summary"]:
+            story.append(Paragraph(pdf_rich(t["summary"]), body))
         if t["points"]:
             story.append(ListFlowable(
                 [ListItem(Paragraph((f'<font color="#0F766E">[{e(p["time"])}]</font> ' if p["time"] else "")

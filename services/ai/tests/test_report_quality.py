@@ -102,3 +102,44 @@ def test_rich_report_stored_shown_and_exported(tmp_path):
 
 def test_pdf_rich_escapes_html():
     assert pdf_rich("a < b and **bold** & <script>") == "a &lt; b and <b>bold</b> &amp; &lt;script&gt;"
+
+
+def test_every_topic_gets_a_summary_even_from_a_weak_model():
+    """Small local models often return bare topic names: a focused follow-up fills them in."""
+    import json as _json
+
+    class Weak(FakeReport):
+        def complete_json(self, system, user):
+            if user.startswith("TOPIC DETAIL"):
+                return super().complete_json(system, user)
+            self.calls += 1
+            return _json.dumps({"summary": "s", "topics": [
+                {"name": "Catalog", "start": "00:00", "end": "00:02"},          # nothing at all
+                {"name": "Pricing", "start": "00:02", "end": "00:03", "summary": "Kept as is.",
+                 "points": ["a", "b"]},                                         # already complete
+                {"name": "No times"}]})                                         # cannot be located
+
+    segs = [seg("a", 0, 1500, "We need the catalog back by January."), seg("b", 1600, 2500, "I'll send the notes.")]
+    eng = Weak()
+    r = generate_report(eng, segs, {"a": "Ana", "b": "Maria"})
+    t = {x["name"]: x for x in r["topics"]}
+    assert t["Catalog"]["summary"].startswith("Maria will") and len(t["Catalog"]["points"]) == 2
+    assert t["Pricing"]["summary"] == "Kept as is." and [p["text"] for p in t["Pricing"]["points"]] == ["a", "b"]
+    assert t["No times"]["summary"] == ""
+    assert eng.detail_calls == 1  # only the topic that needed it
+
+
+def test_topic_summary_stored_shown_and_exported(tmp_path):
+    svc = Service(root=tmp_path, settings=Settings(tmp_path / "s.json"), engines=FakeEngines(), backend=FakeBackend())
+    c = TestClient(create_app(svc, token=TOKEN))
+    c.post("/recording", headers=H, json={"title": "Topic summaries"})
+    time.sleep(2.6)
+    d = wait_ready(c, c.post("/recording/stop", headers=H).json()["id"])
+    assert d["topics"][0]["summary"] == "The team decided to **ship on Friday**."
+    assert d["topics"][1]["summary"].startswith("Maria will")  # filled by the follow-up
+    md = c.get(f"/meetings/{d['meeting']['id']}/export", headers=H, params={"format": "md"}).text
+    assert "### Release (00:00–00:03)\n\nThe team decided to **ship on Friday**." in md
+    doc = Document(str(export(d, "docx", tmp_path / "x")))
+    texts = [p.text for p in doc.paragraphs]
+    assert "The team decided to ship on Friday." in texts
+    svc.shutdown()

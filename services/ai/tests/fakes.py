@@ -102,6 +102,11 @@ class FakeReport:
 
     def complete_json(self, system, user):
         self.calls += 1
+        if user.startswith("TOPIC DETAIL"):  # focused follow-up for one topic
+            self.detail_calls = getattr(self, "detail_calls", 0) + 1
+            return json.dumps({"summary": "Maria will **send the notes** after the meeting.",
+                               "points": [{"text": "Maria offered to send the notes.", "timestamp": "00:01"},
+                                          {"text": "Notes go to the **whole team**.", "timestamp": "00:01"}]})
         # The owner is whoever spoke at 00:01 ("I'll send the notes"): pick the second speaker name in the list
         first_line_names = [line.split("] ", 1)[1].split(":")[0] for line in user.splitlines() if line.startswith("[")]
         owner = first_line_names[1] if len(first_line_names) > 1 else None
@@ -117,6 +122,7 @@ class FakeReport:
             "decisions": [{"text": "Ship on Friday", "timestamp": "00:02", "status": "decided"},
                           {"text": "**Pricing** waits for the customer survey", "timestamp": "00:02", "status": "pending"}],
             "topics": [{"name": "Release", "start": "00:00", "end": "00:03",
+                        "summary": "The team decided to **ship on Friday**.",
                         "points": [{"text": "The team agreed to **ship on Friday**.", "timestamp": "00:02"},
                                    "Notes go out after the meeting."]},
                        {"name": "Next steps", "start": "00:02", "end": "00:03",

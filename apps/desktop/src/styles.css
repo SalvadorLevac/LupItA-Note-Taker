@@ -112,3 +112,4 @@ table.list tr.click:hover td { background: #fafaf8; }
 .topic-head[aria-expanded="false"] { color: var(--ink-2); }
 .topic-points { margin: 4px 0 12px; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; line-height: 1.55; font-size: 14.5px; }
 .topic-ts { font-size: 12px; padding: 0 2px; color: #4F46E5; }
+.topic-summary { margin: 2px 0 6px 4px; line-height: 1.55; font-size: 14.5px; color: var(--ink); }

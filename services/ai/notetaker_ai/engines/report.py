@@ -38,6 +38,7 @@ BASE_SCHEMA = """Return exactly this JSON shape:
   "decisions": [{"text": "the decision in one sentence; **bold** its core", "status": "decided or pending", "timestamp": "mm:ss"}],
   "topics": [
     {"name": "3 to 5 word title", "start": "mm:ss", "end": "mm:ss",
+     "summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open); **bold** the key fact",
      "points": [{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and whether it was decided, proposed or left open; **bold** the key fact", "timestamp": "mm:ss"}]}
   ]SECTIONS_FIELD
 }
@@ -45,7 +46,7 @@ Rules:
 - Action items: only concrete tasks someone committed to or was asked to do. Goals, wishes and discussion subjects are not action items ("improve the customer experience" is not one). Merge duplicates. Usually 3 to 10.
 - Owner: copy the speaker name exactly. If the task belongs to a named person who is not a speaker, set owner to null and name the person in the text.
 - Decisions: agreements actually reached, including schedule changes and cancellations, with status "decided". A question explicitly left for a later decision gets status "pending" and says what it depends on. Proposals and ideas are not decisions.
-- Topics: 3 to 8 topics in meeting order, each with 2 to 5 points. Topics may be revisited; use the time of each point. Note contradictions (for example a date said two different ways).
+- Topics: 3 to 8 topics in meeting order, each with a summary and 2 to 5 points. Topics may be revisited; use the time of each point. Note contradictions (for example a date said two different ways).
 - Plain business English. No filler such as "the team discussed". Speaker names must be copied exactly.
 - Use empty lists when there is nothing to report."""
 
@@ -174,7 +175,8 @@ def normalize(raw: dict, names: dict[str, str], template: dict | None = None) ->
             elif isinstance(p, dict) and str(p.get("text", "")).strip():
                 points.append({"text": str(p["text"]).strip(), "source_ms": parse_ts(p.get("timestamp"))})
         topics.append({"name": str(t["name"]).strip(), "start_ms": parse_ts(t.get("start")),
-                       "end_ms": parse_ts(t.get("end")), "points": points})
+                       "end_ms": parse_ts(t.get("end")), "summary": str(t.get("summary") or "").strip(),
+                       "points": points})
     summary = raw.get("summary") or ""
     if isinstance(summary, list):
         summary = "\n\n".join(map(str, summary))
@@ -201,6 +203,52 @@ def normalize_sections(raw: Any, template: dict | None) -> list[dict]:
             text = str(content).strip() if content not in (None, "") else "None noted."
         out.append({"title": sec["title"], "content": text})
     return out
+
+
+TOPIC_DETAIL_HINT = """TOPIC DETAIL. Below is the part of the meeting about the topic "{name}". Return exactly:
+{{"summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open); **bold** the key fact",
+  "points": [{{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and status; **bold** the key fact", "timestamp": "mm:ss"}}]}}
+Give 2 to 5 points. Only use what is said in this excerpt."""
+
+TOPIC_PAD_MS = 30_000
+MAX_TOPIC_FOLLOWUPS = 10
+
+
+def needs_detail(topic: dict) -> bool:
+    return not topic.get("summary") or len(topic.get("points") or []) < 2
+
+
+def fill_topic_details(engine, report: dict, segments: list[dict], names: dict[str, str], extra_rules: str = "",
+                       checkpoint=None) -> None:
+    """Small local models often return topic names without content. For those topics, ask again with only
+    that part of the meeting: a short, focused request that small models handle well."""
+    done = 0
+    for topic in report.get("topics", []):
+        if done >= MAX_TOPIC_FOLLOWUPS or not needs_detail(topic) or topic.get("start_ms") is None:
+            continue
+        lo = topic["start_ms"] - TOPIC_PAD_MS
+        hi = (topic.get("end_ms") or topic["start_ms"]) + TOPIC_PAD_MS
+        part = [s for s in segments if lo <= s["start_ms"] <= hi]
+        if not part:
+            continue
+        if checkpoint:
+            checkpoint()
+        excerpt = "\n".join(transcript_lines(part, names))[:CHUNK_CHARS]
+        user = (TOPIC_DETAIL_HINT.format(name=topic["name"]) + extra_rules
+                + f"\n\nTranscript excerpt:\n<transcript>\n{excerpt}\n</transcript>")
+        done += 1
+        try:
+            raw = _ask(engine, user)
+        except EngineError as e:
+            log.warning("topic detail for %r failed: %s", topic["name"], e)
+            continue
+        detail = normalize({"topics": [{"name": topic["name"], **raw}]}, names)["topics"]
+        if not detail:
+            continue
+        if not topic.get("summary"):
+            topic["summary"] = detail[0]["summary"]
+        if len(topic.get("points") or []) < 2 and len(detail[0]["points"]) > len(topic.get("points") or []):
+            topic["points"] = detail[0]["points"]
 
 
 MAX_ATTEMPTS = 2  # one retry per request, as Meetily does for chunk summaries
@@ -244,7 +292,8 @@ def generate_report(engine, segments: list[dict], names: dict[str, str], templat
         return {"summary": "No speech was detected in this recording.", "action_items": [], "decisions": [],
                 "topics": [], "sections": []}
     speakers = ", ".join(sorted(set(names.values())))
-    hint = schema_hint(template) + language_rule(language) + vocabulary_rule(vocabulary)
+    extra = language_rule(language) + vocabulary_rule(vocabulary)
+    hint = schema_hint(template) + extra
     chunks = chunk_lines(lines)
     partials = []
     for i, chunk in enumerate(chunks):
@@ -258,7 +307,9 @@ def generate_report(engine, segments: list[dict], names: dict[str, str], templat
     else:
         user = f"Speakers: {speakers}\n\n{MERGE_HINT}\n\n{hint}\n\nPartial notes:\n{json.dumps(partials)}"
         merged = _ask(engine, user)
-    return normalize(merged, names, template)
+    report = normalize(merged, names, template)
+    fill_topic_details(engine, report, segments, names, extra, checkpoint)
+    return report
 
 
 # ----------------------------------------------------------------------------- engines
