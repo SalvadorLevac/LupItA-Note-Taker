@@ -46,12 +46,15 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
   const [speed, setSpeed] = useState(1);
   const audio = useRef<HTMLAudioElement>(null);
   const [rerunTemplate, setRerunTemplate] = useState<string | null>(null);
+  const [openTopics, setOpenTopics] = useState<Set<string> | null>(null); // null = default (first topic open)
   const sampleTimer = useRef<number | null>(null);
   const [sampling, setSampling] = useState<string | null>(null); // "<speakerId>:<ms>" while a sample plays
   const templates = useTemplates();
 
   const load = useCallback(() => api.meeting(id).then(setD).catch((e) => setErr(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
+  const topicKey = d?.topics.map((t) => t.id).join(",") ?? "";
+  useEffect(() => { setOpenTopics(null); }, [topicKey]); // new report (e.g. after Re-run AI): first topic open again
   useLive((e) => {
     if ((e.type === "meeting_updated" || e.type === "progress") && e.meeting_id === id) load();
   }, [id, load]);
@@ -254,31 +257,46 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
           )}
 
           {tab === "topics" && (
-            <div className="col" style={{ gap: 18 }}>
+            <div className="col" style={{ gap: 4 }}>
               {d.topics.length === 0 && <span className="muted">No topics yet.</span>}
-              {d.topics.map((t) => (
-                <div key={t.id} className="col">
-                  <div className="row between">
-                    <button className="ts" style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)" }} onClick={() => seek(t.start_ms)}>{t.name}</button>
-                    <span className="small muted" style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(t.start_ms)} – {fmt(t.end_ms)}</span>
+              {d.topics.map((t, idx) => {
+                const isOpen = openTopics ? openTopics.has(t.id) : idx === 0; // first topic open by default
+                const toggle = () => {
+                  const next = new Set(openTopics ?? (d.topics[0] ? [d.topics[0].id] : []));
+                  if (isOpen) next.delete(t.id);
+                  else next.add(t.id);
+                  setOpenTopics(next);
+                };
+                return (
+                  <div key={t.id} className="col" style={{ gap: 0 }}>
+                    <button className="topic-head" aria-expanded={isOpen} onClick={toggle}>
+                      <span>{t.name}</span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                        strokeLinecap="round" aria-hidden="true" style={{ transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }}>
+                        <path d="M9 6l6 6-6 6" />
+                      </svg>
+                    </button>
+                    {isOpen && (t.points?.length ? (
+                      <ul className="topic-points">
+                        {t.points.map((p, i) => (
+                          <li key={i}>
+                            <Rich text={p.text} />
+                            {p.source_ms != null && " "}
+                            {p.source_ms != null && (
+                              <button className="ts topic-ts" onClick={() => seek(p.source_ms)}
+                                aria-label={`Play from ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="small muted" style={{ padding: "2px 0 10px 4px" }}>
+                        <button className="ts topic-ts" onClick={() => seek(t.start_ms)}>{fmt(t.start_ms)}</button> – {fmt(t.end_ms)}
+                      </div>
+                    ))}
                   </div>
-                  {t.points?.length > 0 && (
-                    <ul style={{ margin: "4px 0 0", paddingLeft: 20, display: "flex", flexDirection: "column", gap: 6, lineHeight: 1.5 }}>
-                      {t.points.map((p, i) => (
-                        <li key={i}>
-                          {p.source_ms != null && (
-                            <button className="ts" onClick={() => seek(p.source_ms)} aria-label={`Play from ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
-                          )}{" "}
-                          <Rich text={p.text} />
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {!t.points?.length && (
-                    <div className="share"><div style={{ width: `${Math.min(100, (((t.end_ms ?? 0) - (t.start_ms ?? 0)) / 1000 / total) * 100)}%` }} /></div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -118,7 +118,9 @@ class FakeReport:
                           {"text": "**Pricing** waits for the customer survey", "timestamp": "00:02", "status": "pending"}],
             "topics": [{"name": "Release", "start": "00:00", "end": "00:03",
                         "points": [{"text": "The team agreed to **ship on Friday**.", "timestamp": "00:02"},
-                                   "Notes go out after the meeting."]}],
+                                   "Notes go out after the meeting."]},
+                       {"name": "Next steps", "start": "00:02", "end": "00:03",
+                        "points": [{"text": "Maria will **send the notes** today.", "timestamp": "00:01"}]}],
         })
 
 
