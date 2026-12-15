@@ -4,7 +4,7 @@ from __future__ import annotations
 from ..config import Settings
 from .report import AnthropicReport, OllamaReport, OpenAICompatibleReport
 from .speakers import DeepgramDiarizer, PyannoteDiarizer, VoiceEmbedder
-from .stt import DeepgramSTT, LocalWhisperSTT
+from .stt import ACCURACY_MODELS, DeepgramSTT, LocalWhisperSTT
 
 
 class Engines:
@@ -19,13 +19,20 @@ class Engines:
     def language(self) -> str:
         return self.s.get("transcription", "language") or "en"
 
+    def vocabulary(self) -> list[str]:
+        v = self.s.get("transcription", "vocabulary") or []
+        return [str(x).strip() for x in v if str(x).strip()]
+
+    def refine_model(self) -> str:
+        return ACCURACY_MODELS.get(self.s.get("transcription", "accuracy") or "", self._local("refine_model"))
+
     def stt(self, live: bool = False):
         if self.s.get("engines", "stt") == "cloud" and not live:
             return DeepgramSTT(self.s.secret("deepgram_api_key"), self.s.get("cloud", "deepgram_model"),
-                               language=self.language())
+                               language=self.language(), vocabulary=self.vocabulary())
         # the live pass always runs locally: it is a rough preview and needs low latency without per-minute cost
-        model = self._local("live_model") if live else self._local("refine_model")
-        return LocalWhisperSTT(model, self._local("device"), self.language())
+        model = self._local("live_model") if live else self.refine_model()
+        return LocalWhisperSTT(model, self._local("device"), self.language(), self.vocabulary())
 
     def live_available(self) -> bool:
         try:

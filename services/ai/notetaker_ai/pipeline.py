@@ -45,6 +45,48 @@ def assign_speakers(words: list[Word], turns: list[Turn]) -> list[str]:
     return out
 
 
+SENTENCE_END = (".", "?", "!")
+
+
+def merge_fragments(segs: list[dict], max_words: int = 3, max_gap_ms: int = 1000) -> list[dict]:
+    """Speaker-boundary jitter splits sentences into tiny pieces ("Speaker 4: we"). Re-join them:
+    a short piece that does not end a sentence joins the next segment (the sentence continues there);
+    a short piece that ends a sentence joins the previous segment if that one was left unfinished."""
+    out = [dict(s) for s in segs]
+    changed = True
+    while changed:
+        changed = False
+        for i, s in enumerate(out):
+            words = s["text"].split()
+            if not words or len(words) > max_words:
+                continue
+            ends = s["text"].rstrip().endswith(SENTENCE_END)
+            nxt = out[i + 1] if i + 1 < len(out) else None
+            prv = out[i - 1] if i > 0 else None
+            if not ends and nxt and nxt["start_ms"] - s["end_ms"] <= max_gap_ms:
+                nxt["text"] = s["text"].rstrip() + " " + nxt["text"].lstrip()
+                nxt["start_ms"] = s["start_ms"]
+            elif ends and prv and s["start_ms"] - prv["end_ms"] <= max_gap_ms \
+                    and not prv["text"].rstrip().endswith(SENTENCE_END):
+                prv["text"] = prv["text"].rstrip() + " " + s["text"].lstrip()
+                prv["end_ms"] = s["end_ms"]
+            else:
+                continue
+            del out[i]
+            changed = True
+            break
+    # neighbours by the same speaker with almost no gap read as one turn
+    merged: list[dict] = []
+    for s in out:
+        if merged and merged[-1]["speaker_key"] == s["speaker_key"] and s["start_ms"] - merged[-1]["end_ms"] <= 300 \
+                and s["end_ms"] - merged[-1]["start_ms"] <= 30_000:
+            merged[-1]["text"] += " " + s["text"]
+            merged[-1]["end_ms"] = s["end_ms"]
+        else:
+            merged.append(s)
+    return merged
+
+
 def build_segments(words: list[Word], speakers: list[str], max_len: float = 30.0, gap: float = 1.2) -> list[dict]:
     segs: list[dict] = []
     for w, spk in zip(words, speakers):
@@ -58,8 +100,8 @@ def build_segments(words: list[Word], speakers: list[str], max_len: float = 30.0
             joiner = "" if w.text[:1] in ",.!?;:'" else " "
             cur["text"] += joiner + w.text
             cur["_end"] = w.end
-    return [{"speaker_key": s["speaker_key"], "start_ms": int(s["_start"] * 1000), "end_ms": int(s["_end"] * 1000),
-             "text": s["text"].strip()} for s in segs]
+    return merge_fragments([{"speaker_key": s["speaker_key"], "start_ms": int(s["_start"] * 1000),
+                             "end_ms": int(s["_end"] * 1000), "text": s["text"].strip()} for s in segs])
 
 
 def speaker_audio(audio: np.ndarray, turns: list[Turn], key: str, max_seconds: float = 45.0) -> np.ndarray:
@@ -189,7 +231,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
             if template is None:
                 warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
                 template = get_template(None, templates_dir)
-            report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint)
+            report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint,
+                                     vocabulary=getattr(engines, "vocabulary", lambda: [])())
         except EngineError as e:
             warnings.append(f"Report not generated: {e}")
         except Exception as e:  # bad JSON etc.

@@ -114,8 +114,11 @@ class FakeReport:
             "sections": sections,
             "summary": "The team agreed to ship on Friday.",
             "action_items": [{"text": "Send the notes", "owner": owner, "due": None, "timestamp": "00:01"}],
-            "decisions": [{"text": "Ship on Friday", "timestamp": "00:02"}],
-            "topics": [{"name": "Release", "start": "00:00", "end": "00:03"}],
+            "decisions": [{"text": "Ship on Friday", "timestamp": "00:02", "status": "decided"},
+                          {"text": "**Pricing** waits for the customer survey", "timestamp": "00:02", "status": "pending"}],
+            "topics": [{"name": "Release", "start": "00:00", "end": "00:03",
+                        "points": [{"text": "The team agreed to **ship on Friday**.", "timestamp": "00:02"},
+                                   "Notes go out after the meeting."]}],
         })
 
 

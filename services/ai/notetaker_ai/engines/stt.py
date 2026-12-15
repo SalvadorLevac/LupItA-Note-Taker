@@ -77,6 +77,13 @@ def vad_parameters() -> dict:
 
 
 LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "auto": "Detect automatically"}
+ACCURACY_MODELS = {"fast": "base.en", "balanced": "small.en", "accurate": "large-v3-turbo"}
+
+
+def vocabulary_prompt(vocabulary: list[str] | None) -> str | None:
+    """Whisper spells names and jargon better when they appear in the initial prompt."""
+    terms = [v.strip() for v in (vocabulary or []) if v and v.strip()]
+    return ("Glossary: " + ", ".join(terms[:80]) + ".") if terms else None
 
 
 def whisper_model_for(model: str, language: str) -> str:
@@ -93,7 +100,9 @@ class LocalWhisperSTT:
     _cache: dict[tuple[str, str], object] = {}
     _cache_lock = threading.Lock()
 
-    def __init__(self, model: str = "small.en", device: str = "auto", language: str = "en"):
+    def __init__(self, model: str = "small.en", device: str = "auto", language: str = "en",
+                 vocabulary: list[str] | None = None):
+        self.initial_prompt = vocabulary_prompt(vocabulary)
         self.language = language if language in LANGUAGES else "en"
         self.model_name = whisper_model_for(model, self.language)
         self.device = device
@@ -134,7 +143,7 @@ class LocalWhisperSTT:
             audio.astype(np.float32), language=None if self.language == "auto" else self.language,
             word_timestamps=True,
             vad_filter=True, vad_parameters=vad_parameters(), beam_size=1 if live else 5,
-            condition_on_previous_text=not live,
+            condition_on_previous_text=not live, initial_prompt=self.initial_prompt,
         )
         words: list[Word] = []
         texts: list[str] = []
@@ -166,7 +175,9 @@ class DeepgramSTT:
     name = "cloud-deepgram"
     url = "https://api.deepgram.com/v1/listen"
 
-    def __init__(self, api_key: str | None, model: str = "nova-3", diarize: bool = False, language: str = "en"):
+    def __init__(self, api_key: str | None, model: str = "nova-3", diarize: bool = False, language: str = "en",
+                 vocabulary: list[str] | None = None):
+        self.vocabulary = [v.strip() for v in (vocabulary or []) if v and v.strip()][:50]
         if not api_key:
             raise EngineError("Cloud transcription needs a Deepgram API key (Settings → AI engines).")
         self.api_key = api_key
@@ -181,6 +192,8 @@ class DeepgramSTT:
             params["detect_language"] = "true"
         else:
             params["language"] = self.language
+        if self.vocabulary:  # nova-3 uses "keyterm"; older models use "keywords"
+            params["keyterm" if self.model.startswith("nova-3") else "keywords"] = self.vocabulary
         try:
             r = httpx.post(self.url, params=params, content=wav_bytes(audio), timeout=600,
                            headers={"Authorization": f"Token {self.api_key}", "Content-Type": "audio/wav"})

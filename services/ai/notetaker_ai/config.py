@@ -63,6 +63,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
     "transcription": {
         "language": "en",                 # en | es | fr | auto (detect per meeting)
+        "accuracy": "balanced",           # fast (base) | balanced (small) | accurate (large-v3-turbo, best on a GPU)
+        "vocabulary": [],                 # names and terms to spell correctly, e.g. ["SKU", "ISO 9001", "EOS"]
     },
     "voices": {
         "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice

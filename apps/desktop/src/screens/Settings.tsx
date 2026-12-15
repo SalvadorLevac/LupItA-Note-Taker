@@ -176,6 +176,32 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
             {(settings.transcription?.language ?? "en") !== "en" && " Non-English uses the multilingual speech model, which downloads once (about 0.5 GB)."}
           </span>
         </div>
+        <div className="row" style={{ padding: "10px 0", borderTop: "1px solid #f0f0ec" }}>
+          <b style={{ flex: "1 1 220px" }}>Transcript accuracy</b>
+          <select aria-label="Transcript accuracy" value={settings.transcription?.accuracy ?? "balanced"}
+            onChange={(ev) => save({ transcription: { accuracy: ev.target.value } })}>
+            <option value="fast">Fast (base model)</option>
+            <option value="balanced">Balanced (small model)</option>
+            <option value="accurate">Most accurate (large-v3-turbo, needs an NVIDIA GPU)</option>
+          </select>
+          <span className="small muted" style={{ flex: "1 1 100%" }}>
+            Used for the final transcript after Stop. "Most accurate" downloads about 1.6 GB once and is slow without a GPU.
+          </span>
+        </div>
+        <div className="col" style={{ gap: 6, padding: "10px 0", borderTop: "1px solid #f0f0ec" }}>
+          <label htmlFor="vocab"><b>Custom vocabulary</b></label>
+          <span className="small muted">
+            Names, companies and terms your meetings use, separated by commas or new lines (for example: SKU, ISO 9001, EOS,
+            Loyalist College). They help both the transcript and the report spell them right.
+          </span>
+          <textarea id="vocab" rows={3} defaultValue={(settings.transcription?.vocabulary ?? []).join(", ")}
+            key={(settings.transcription?.vocabulary ?? []).join("|")}
+            style={{ font: "inherit", padding: 8, borderRadius: 8, border: "1px solid var(--field)", resize: "vertical" }}
+            onBlur={(ev) => {
+              const terms = ev.target.value.split(/[,\n]/).map((t) => t.trim()).filter(Boolean);
+              save({ transcription: { vocabulary: [...new Set(terms)] } });
+            }} />
+        </div>
         {engine("diarization", "Speaker recognition", "Local · pyannote", "Cloud · Deepgram",
           "Voice profiles are always stored on this PC.")}
         {engine("report", "Report (summary, actions, decisions, topics)", `Local · Ollama (${settings.local.ollama_model})`,

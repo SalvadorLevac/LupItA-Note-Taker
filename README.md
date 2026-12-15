@@ -42,6 +42,17 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
 - **Meeting language.** Under Settings → AI engines: English (default), Spanish, French or Detect automatically. The report is written in the meeting's language. Languages other than English use the multilingual Whisper model.
 - **Filter by speakers.** In the Library, pick one or more people. "Any of them" shows meetings with at least one of them; "All of them" shows meetings where they all spoke.
 - **EOS Level 10 Meeting template.** Covers Segue, Scorecard, Rock review, Headlines, To-do review, IDS, Cascading messages and Meeting rating. New to-dos appear as action items, and IDS solutions as decisions.
+- **Richer reports.** Reports were tuned after comparing with Fellow on a real meeting:
+  - each topic has timestamped detail points with names, numbers and status;
+  - key facts are in bold;
+  - decisions are marked decided or pending;
+  - action items are limited to real commitments;
+  - unclear words are flagged "(?)".
+- **Custom vocabulary and accuracy.** Under Settings → AI engines:
+  - list your names and jargon (SKU, ISO 9001, EOS…) so the transcript and the report spell them right;
+  - choose Fast, Balanced or Most accurate (`large-v3-turbo`, best on an NVIDIA GPU).
+
+  Sentences split across speakers ("Speaker 4: we") are re-joined automatically.
 - **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
 
 ## Run it on Windows (development)
@@ -96,7 +107,7 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 42 tests cover:
+The 50 tests cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;

@@ -5,13 +5,19 @@ import { PauseIcon, PlayIcon } from "../components/Icons";
 import { useLive } from "../live";
 import TemplatePicker, { useTemplates } from "../components/TemplatePicker";
 
+/** Renders **key facts** from the report in bold (and nothing else: no HTML is interpreted). */
+function Rich({ text }: { text: string }) {
+  const parts = text.split(/\*\*(.+?)\*\*/g);
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <strong key={i}>{p}</strong> : <span key={i}>{p}</span>))}</>;
+}
+
 function SectionBody({ text }: { text: string }) {
   const lines = text.split("\n").filter((l) => l.trim());
   const bullets = lines.filter((l) => l.startsWith("- "));
   if (bullets.length && bullets.length === lines.length) {
-    return <ul style={{ margin: 0, paddingLeft: 20 }}>{bullets.map((b, i) => <li key={i}>{b.slice(2)}</li>)}</ul>;
+    return <ul style={{ margin: 0, paddingLeft: 20 }}>{bullets.map((b, i) => <li key={i}><Rich text={b.slice(2)} /></li>)}</ul>;
   }
-  return <>{lines.map((l, i) => <p key={i} style={{ margin: 0 }}>{l}</p>)}</>;
+  return <>{lines.map((l, i) => <p key={i} style={{ margin: 0 }}><Rich text={l} /></p>)}</>;
 }
 
 type Tab = "summary" | "actions" | "decisions" | "topics";
@@ -193,7 +199,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
 
           {tab === "summary" && (
             <div className="col" style={{ gap: 12, fontSize: 15, lineHeight: 1.6 }}>
-              {d.summary ? d.summary.text.split(/\n\s*\n/).map((p, i) => <p key={i} style={{ margin: 0 }}>{p}</p>)
+              {d.summary ? d.summary.text.split(/\n\s*\n/).map((p, i) => <p key={i} style={{ margin: 0 }}><Rich text={p} /></p>)
                 : <p className="muted" style={{ margin: 0 }}>{processing ? "The summary is being written…" : "No summary yet."}</p>}
               {d.summary?.sections?.map((sec) => (
                 <div key={sec.title} className="col" style={{ gap: 6, marginTop: 6 }}>
@@ -238,13 +244,17 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
             <ol className="col" style={{ margin: 0, paddingLeft: 20, gap: 12, fontSize: 15 }}>
               {d.decisions.length === 0 && <span className="muted">No decisions recorded.</span>}
               {d.decisions.map((x) => (
-                <li key={x.id}>{x.text} {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>▶ {fmt(x.source_ms)}</button>}</li>
+                <li key={x.id}>
+                  {x.status === "pending" && <span className="badge warn" style={{ marginRight: 8 }}>Pending</span>}
+                  <Rich text={x.text} />{" "}
+                  {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>▶ {fmt(x.source_ms)}</button>}
+                </li>
               ))}
             </ol>
           )}
 
           {tab === "topics" && (
-            <div className="col" style={{ gap: 14 }}>
+            <div className="col" style={{ gap: 18 }}>
               {d.topics.length === 0 && <span className="muted">No topics yet.</span>}
               {d.topics.map((t) => (
                 <div key={t.id} className="col">
@@ -252,7 +262,21 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                     <button className="ts" style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)" }} onClick={() => seek(t.start_ms)}>{t.name}</button>
                     <span className="small muted" style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(t.start_ms)} – {fmt(t.end_ms)}</span>
                   </div>
-                  <div className="share"><div style={{ width: `${Math.min(100, (((t.end_ms ?? 0) - (t.start_ms ?? 0)) / 1000 / total) * 100)}%` }} /></div>
+                  {t.points?.length > 0 && (
+                    <ul style={{ margin: "4px 0 0", paddingLeft: 20, display: "flex", flexDirection: "column", gap: 6, lineHeight: 1.5 }}>
+                      {t.points.map((p, i) => (
+                        <li key={i}>
+                          {p.source_ms != null && (
+                            <button className="ts" onClick={() => seek(p.source_ms)} aria-label={`Play from ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
+                          )}{" "}
+                          <Rich text={p.text} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!t.points?.length && (
+                    <div className="share"><div style={{ width: `${Math.min(100, (((t.end_ms ?? 0) - (t.start_ms ?? 0)) / 1000 / total) * 100)}%` }} /></div>
+                  )}
                 </div>
               ))}
             </div>

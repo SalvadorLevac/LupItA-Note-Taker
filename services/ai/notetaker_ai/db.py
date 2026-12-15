@@ -87,6 +87,8 @@ MIGRATIONS = [
     ("meetings", "source", "TEXT NOT NULL DEFAULT 'recorded'"),   # recorded | imported
     ("summaries", "sections_json", "TEXT"),
     ("meetings", "language", "TEXT"),
+    ("topics", "points_json", "TEXT"),
+    ("decisions", "status", "TEXT NOT NULL DEFAULT 'decided'"),
 ]
 
 
@@ -266,11 +268,12 @@ class DB:
                         (new_id(), mid, a["text"], owner, owner, a.get("due"), "open", a.get("source_ms"), now()),
                     )
                 for d in report.get("decisions", []):
-                    c.execute("INSERT INTO decisions(id,meeting_id,text,source_ms) VALUES (?,?,?,?)",
-                              (new_id(), mid, d["text"], d.get("source_ms")))
+                    c.execute("INSERT INTO decisions(id,meeting_id,text,source_ms,status) VALUES (?,?,?,?,?)",
+                              (new_id(), mid, d["text"], d.get("source_ms"), d.get("status") or "decided"))
                 for t in report.get("topics", []):
-                    c.execute("INSERT INTO topics(id,meeting_id,name,start_ms,end_ms) VALUES (?,?,?,?,?)",
-                              (new_id(), mid, t["name"], t.get("start_ms"), t.get("end_ms")))
+                    c.execute("INSERT INTO topics(id,meeting_id,name,start_ms,end_ms,points_json) VALUES (?,?,?,?,?,?)",
+                              (new_id(), mid, t["name"], t.get("start_ms"), t.get("end_ms"),
+                               json.dumps(t.get("points") or [])))
 
     def meeting_detail(self, mid: str) -> dict | None:
         m = self.meeting(mid)
@@ -299,7 +302,9 @@ class DB:
             "summary": summary,
             "action_items": self.q("SELECT * FROM action_items WHERE meeting_id=? ORDER BY COALESCE(source_ms,0)", (mid,)),
             "decisions": self.q("SELECT * FROM decisions WHERE meeting_id=? ORDER BY COALESCE(source_ms,0)", (mid,)),
-            "topics": self.q("SELECT * FROM topics WHERE meeting_id=? ORDER BY COALESCE(start_ms,0)", (mid,)),
+            "topics": [{**{k: v for k, v in t.items() if k != "points_json"},
+                        "points": json.loads(t.get("points_json") or "[]")}
+                       for t in self.q("SELECT * FROM topics WHERE meeting_id=? ORDER BY COALESCE(start_ms,0)", (mid,))],
             "bookmarks": self.q("SELECT * FROM bookmarks WHERE meeting_id=? ORDER BY at_ms", (mid,)),
             "tracks": [{"kind": t["kind"], "duration_ms": t["duration_ms"]} for t in self.tracks(mid)],
         }

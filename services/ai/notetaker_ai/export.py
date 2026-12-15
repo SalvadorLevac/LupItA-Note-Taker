@@ -12,6 +12,31 @@ def _ts(ms) -> str:
     return fmt_ts((ms or 0) / 1000)
 
 
+BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def docx_rich(paragraph, text: str) -> None:
+    """Add text to a Word paragraph, turning **key facts** into bold runs."""
+    pos = 0
+    for m in BOLD.finditer(text):
+        if m.start() > pos:
+            paragraph.add_run(text[pos:m.start()])
+        paragraph.add_run(m.group(1)).bold = True
+        pos = m.end()
+    if pos < len(text):
+        paragraph.add_run(text[pos:])
+
+
+def pdf_rich(text: str) -> str:
+    from xml.sax.saxutils import escape
+
+    return BOLD.sub(r"<b>\1</b>", escape(text))
+
+
+def _with_time(text: str, time: str) -> str:
+    return f"[{time}] {text}" if time else text
+
+
 def view_model(detail: dict) -> dict:
     m = detail["meeting"]
     names = {s["id"]: (s["name"] or s["label"]) for s in detail["speakers"]}
@@ -24,8 +49,11 @@ def view_model(detail: dict) -> dict:
         "sections": (detail["summary"] or {}).get("sections") or [],
         "actions": [{"text": a["text"], "owner": names.get(a["owner_id"]) or "Unassigned", "due": a["due"] or "",
                      "done": a["status"] == "done", "time": _ts(a["source_ms"])} for a in detail["action_items"]],
-        "decisions": [{"text": d["text"], "time": _ts(d["source_ms"])} for d in detail["decisions"]],
-        "topics": [{"name": t["name"], "range": f"{_ts(t['start_ms'])}–{_ts(t['end_ms'])}"} for t in detail["topics"]],
+        "decisions": [{"text": d["text"], "time": _ts(d["source_ms"]),
+                       "pending": (d.get("status") or "decided") == "pending"} for d in detail["decisions"]],
+        "topics": [{"name": t["name"], "range": f"{_ts(t['start_ms'])}–{_ts(t['end_ms'])}",
+                    "points": [{"text": p["text"], "time": _ts(p["source_ms"]) if p.get("source_ms") is not None else ""}
+                               for p in t.get("points") or []]} for t in detail["topics"]],
         "speakers": [names[s["id"]] for s in detail["speakers"]],
         "transcript": [{"time": _ts(s["start_ms"]), "who": names.get(s["speaker_id"]) or s.get("live_label") or "",
                         "text": s["text"]} for s in detail["segments"]],
@@ -46,9 +74,15 @@ def to_markdown(detail: dict) -> str:
     out += [f"- [{'x' if a['done'] else ' '}] {a['text']} — **{a['owner']}**" + (f", due {a['due']}" if a["due"] else "")
             + f" ({a['time']})" for a in v["actions"]] or ["_None._"]
     out += ["", "## Decisions", ""]
-    out += [f"{i}. {d['text']} ({d['time']})" for i, d in enumerate(v["decisions"], 1)] or ["_None._"]
+    out += [f"{i}. {'*Pending:* ' if d['pending'] else ''}{d['text']} ({d['time']})"
+            for i, d in enumerate(v["decisions"], 1)] or ["_None._"]
     out += ["", "## Topics", ""]
-    out += [f"- {t['name']} ({t['range']})" for t in v["topics"]] or ["_None._"]
+    if not v["topics"]:
+        out += ["_None._"]
+    for t in v["topics"]:
+        out += [f"### {t['name']} ({t['range']})", ""]
+        out += [f"- {_with_time(p['text'], p['time'])}" for p in t["points"]]
+        out += [""]
     out += ["", "## Transcript", ""]
     out += [f"**[{s['time']}] {s['who']}:** {s['text']}  " for s in v["transcript"]]
     return "\n".join(out) + "\n"
@@ -67,14 +101,14 @@ def to_docx(detail: dict, path: Path) -> None:
     meta.runs[0].font.color.rgb = RGBColor(0x5B, 0x60, 0x67)
     doc.add_heading("Summary", level=1)
     for para in (v["summary"] or "No summary.").split("\n\n"):
-        doc.add_paragraph(para.strip())
+        docx_rich(doc.add_paragraph(), para.strip())
     for sec in v["sections"]:
         doc.add_heading(sec["title"], level=1)
         for line in sec["content"].splitlines():
             if line.startswith("- "):
-                doc.add_paragraph(line[2:], style="List Bullet")
+                docx_rich(doc.add_paragraph(style="List Bullet"), line[2:])
             elif line.strip():
-                doc.add_paragraph(line)
+                docx_rich(doc.add_paragraph(), line)
     doc.add_heading("Action items", level=1)
     if v["actions"]:
         t = doc.add_table(rows=1, cols=5)
@@ -88,11 +122,24 @@ def to_docx(detail: dict, path: Path) -> None:
     else:
         doc.add_paragraph("None.")
     doc.add_heading("Decisions", level=1)
-    for d in v["decisions"] or [{"text": "None.", "time": ""}]:
-        doc.add_paragraph(f"{d['text']} {('(' + d['time'] + ')') if d['time'] else ''}".strip(), style="List Number")
+    if not v["decisions"]:
+        doc.add_paragraph("None.")
+    for d in v["decisions"]:
+        p = doc.add_paragraph(style="List Number")
+        if d["pending"]:
+            p.add_run("Pending: ").italic = True
+        docx_rich(p, f"{d['text']} ({d['time']})")
     doc.add_heading("Topics", level=1)
-    for t in v["topics"] or [{"name": "None.", "range": ""}]:
-        doc.add_paragraph(f"{t['name']} {('(' + t['range'] + ')') if t['range'] else ''}".strip(), style="List Bullet")
+    if not v["topics"]:
+        doc.add_paragraph("None.")
+    for t in v["topics"]:
+        doc.add_heading(f"{t['name']} ({t['range']})", level=2)
+        for pt in t["points"]:
+            p = doc.add_paragraph(style="List Bullet")
+            if pt["time"]:
+                r = p.add_run(f"[{pt['time']}] ")
+                r.font.color.rgb = RGBColor(0x0F, 0x76, 0x6E)
+            docx_rich(p, pt["text"])
     doc.add_heading("Transcript", level=1)
     for s in v["transcript"]:
         p = doc.add_paragraph()
@@ -117,14 +164,14 @@ def to_pdf(detail: dict, path: Path) -> None:
     h1 = ParagraphStyle("h1", parent=ss["Heading1"], fontSize=20, textColor=colors.HexColor("#1A1D21"))
     h2 = ParagraphStyle("h2", parent=ss["Heading2"], fontSize=14, textColor=colors.HexColor("#0F766E"), spaceBefore=12)
     story = [Paragraph(e(v["title"]), h1), Paragraph(e(v["meta"]), small), Spacer(1, 10), Paragraph("Summary", h2)]
-    story += [Paragraph(e(p.strip()), body) for p in (v["summary"] or "No summary.").split("\n\n")]
+    story += [Paragraph(pdf_rich(p.strip()), body) for p in (v["summary"] or "No summary.").split("\n\n")]
     for sec in v["sections"]:
         story.append(Paragraph(e(sec["title"]), h2))
         bullets = [ln[2:] for ln in sec["content"].splitlines() if ln.startswith("- ")]
         if bullets:
-            story.append(ListFlowable([ListItem(Paragraph(e(b), body)) for b in bullets], bulletType="bullet"))
+            story.append(ListFlowable([ListItem(Paragraph(pdf_rich(b), body)) for b in bullets], bulletType="bullet"))
         else:
-            story.append(Paragraph(e(sec["content"]), body))
+            story.append(Paragraph(pdf_rich(sec["content"]), body))
     story.append(Paragraph("Action items", h2))
     if v["actions"]:
         data = [["", "Action", "Owner", "Due", "Time"]] + [
@@ -138,11 +185,19 @@ def to_pdf(detail: dict, path: Path) -> None:
     else:
         story.append(Paragraph("None.", body))
     story.append(Paragraph("Decisions", h2))
-    story.append(ListFlowable([ListItem(Paragraph(e(f"{d['text']} ({d['time']})"), body)) for d in v["decisions"]]
+    story.append(ListFlowable([ListItem(Paragraph(("<i>Pending:</i> " if d["pending"] else "")
+                                                  + pdf_rich(f"{d['text']} ({d['time']})"), body)) for d in v["decisions"]]
                               or [ListItem(Paragraph("None.", body))], bulletType="1"))
     story.append(Paragraph("Topics", h2))
-    story.append(ListFlowable([ListItem(Paragraph(e(f"{t['name']} ({t['range']})"), body)) for t in v["topics"]]
-                              or [ListItem(Paragraph("None.", body))], bulletType="bullet"))
+    h3 = ParagraphStyle("h3", parent=ss["Heading3"], fontSize=12, textColor=colors.HexColor("#1A1D21"), spaceBefore=8)
+    if not v["topics"]:
+        story.append(Paragraph("None.", body))
+    for t in v["topics"]:
+        story.append(Paragraph(e(f"{t['name']} ({t['range']})"), h3))
+        if t["points"]:
+            story.append(ListFlowable(
+                [ListItem(Paragraph((f'<font color="#0F766E">[{e(p["time"])}]</font> ' if p["time"] else "")
+                                    + pdf_rich(p["text"]), body)) for p in t["points"]], bulletType="bullet"))
     story.append(Paragraph("Transcript", h2))
     for s in v["transcript"]:
         story.append(Paragraph(f"<b>[{e(s['time'])}] {e(s['who'])}:</b> {e(s['text'])}", body))
