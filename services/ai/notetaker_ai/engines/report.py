@@ -337,6 +337,9 @@ class AnthropicReport:
         return "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
 
 
+THINKING_MODELS = ("qwen3",)  # hybrid models whose "thinking" can be switched off for faster reports
+
+
 class OllamaReport:
     name = "local-ollama"
 
@@ -344,17 +347,38 @@ class OllamaReport:
         self.url = url.rstrip("/")
         self.model = model
 
-    def complete_json(self, system: str, user: str) -> str:
-        try:
-            r = httpx.post(f"{self.url}/api/chat", timeout=900, json={
-                "model": self.model, "stream": False, "format": "json",
+    def _body(self, system: str, user: str, think_off: bool) -> dict:
+        body = {"model": self.model, "stream": False, "format": "json",
                 "options": {"temperature": 0.2, "num_ctx": 20480, "num_predict": 6000},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        if think_off:
+            body["think"] = False  # Qwen3 thinking would add minutes of hidden reasoning per request
+        return body
+
+    def complete_json(self, system: str, user: str) -> str:
+        think_off = self.model.lower().startswith(THINKING_MODELS)
+        try:
+            r = httpx.post(f"{self.url}/api/chat", timeout=1800, json=self._body(system, user, think_off))
+            if think_off and r.status_code == 400 and "think" in r.text.lower():
+                # older Ollama versions do not know the option: ask again without it
+                r = httpx.post(f"{self.url}/api/chat", timeout=1800, json=self._body(system, user, False))
             r.raise_for_status()
         except httpx.HTTPError as e:
             raise EngineError(f"Could not use Ollama at {self.url} with model '{self.model}'. Install Ollama, run "
                               f"'ollama pull {self.model}', or switch Report to Cloud in Settings. ({e})") from e
         return r.json()["message"]["content"]
+
+
+def ollama_models(url: str) -> list[dict]:
+    """Models installed in the local Ollama, for the Settings dropdown."""
+    try:
+        r = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5)
+        r.raise_for_status()
+    except httpx.HTTPError as e:
+        raise EngineError(f"Ollama is not running at {url}. Start Ollama, then refresh. ({e})") from e
+    out = [{"name": m.get("name") or m.get("model"), "size_gb": round((m.get("size") or 0) / 1e9, 1)}
+           for m in r.json().get("models", []) if m.get("name") or m.get("model")]
+    return sorted(out, key=lambda m: m["name"])
 
 
 OPENAI_COMPATIBLE = {

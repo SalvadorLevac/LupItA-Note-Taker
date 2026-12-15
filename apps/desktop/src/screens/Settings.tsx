@@ -21,6 +21,12 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
   const [msg, setMsg] = useState<string | null>(null);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [templatesFolder, setTemplatesFolder] = useState("");
+  const [ollamaModels, setOllamaModels] = useState<{ name: string; size_gb: number }[]>([]);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const loadOllama = () =>
+    api.ollamaModels()
+      .then((r) => { setOllamaModels(r.models); setOllamaError(null); })
+      .catch((err) => { setOllamaModels([]); setOllamaError((err as Error).message); });
 
   const refresh = async (announce = false) => {
     try {
@@ -37,6 +43,7 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
     refresh();
     api.voices().then(setVoices);
     api.templates().then((r) => setTemplatesFolder(r.custom_folder)).catch(() => {});
+    loadOllama();
     return () => { api.stopTest().catch(() => {}); };
   }, []);
 
@@ -182,10 +189,11 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
             onChange={(ev) => save({ transcription: { accuracy: ev.target.value } })}>
             <option value="fast">Fast (base model)</option>
             <option value="balanced">Balanced (small model)</option>
-            <option value="accurate">Most accurate (large-v3-turbo, needs an NVIDIA GPU)</option>
+            <option value="accurate">Accurate (large-v3-turbo, needs an NVIDIA GPU)</option>
+            <option value="maximum">Maximum (large-v3, slowest, needs an NVIDIA GPU)</option>
           </select>
           <span className="small muted" style={{ flex: "1 1 100%" }}>
-            Used for the final transcript after Stop. "Most accurate" downloads about 1.6 GB once and is slow without a GPU.
+            Used for the final transcript after Stop. Accurate and Maximum download 1.6–3 GB once and are slow without a GPU.
           </span>
         </div>
         <div className="col" style={{ gap: 6, padding: "10px 0", borderTop: "1px solid #f0f0ec" }}>
@@ -206,6 +214,22 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
           "Voice profiles are always stored on this PC.")}
         {engine("report", "Report (summary, actions, decisions, topics)", `Local · Ollama (${settings.local.ollama_model})`,
           `Cloud · ${PROVIDERS.find((p) => p[0] === provider)?.[1] ?? "provider"}`, "With cloud, only the transcript text is sent.")}
+        {e.report === "local" && (
+          <div className="row" style={{ padding: "0 0 10px" }}>
+            <label className="col small" style={{ flex: "1 1 320px" }}>Local report model (Ollama)
+              <select value={settings.local.ollama_model} onChange={(ev) => save({ local: { ollama_model: ev.target.value } })}>
+                {!ollamaModels.some((m) => m.name === settings.local.ollama_model) && (
+                  <option value={settings.local.ollama_model}>{settings.local.ollama_model} (not installed)</option>
+                )}
+                {ollamaModels.map((m) => <option key={m.name} value={m.name}>{m.name} · {m.size_gb} GB</option>)}
+              </select>
+            </label>
+            <button className="btn small" style={{ alignSelf: "flex-end" }} onClick={loadOllama}>Refresh</button>
+            <span className="small muted" style={{ flex: "1 1 100%" }}>
+              {ollamaError ?? "Recommended: qwen3:8b for 16 GB of RAM, qwen3:14b for 32 GB or more. Install one with “ollama pull qwen3:8b”."}
+            </span>
+          </div>
+        )}
         {e.report === "cloud" && (
           <div className="row" style={{ padding: "0 0 10px" }}>
             <label className="col small" style={{ flex: "1 1 260px" }}>Cloud report provider

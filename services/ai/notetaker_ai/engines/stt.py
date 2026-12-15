@@ -77,7 +77,10 @@ def vad_parameters() -> dict:
 
 
 LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "auto": "Detect automatically"}
-ACCURACY_MODELS = {"fast": "base.en", "balanced": "small.en", "accurate": "large-v3-turbo"}
+ACCURACY_MODELS = {"fast": "base.en", "balanced": "small.en", "accurate": "large-v3-turbo", "maximum": "large-v3"}
+
+# Full large-v3 in float16 needs ~4.5 GB of GPU memory; int8 weights with float16 maths fit a 4 GB card.
+GPU_COMPUTE_OVERRIDES = {"large-v3": "int8_float16", "large-v2": "int8_float16"}
 
 
 def vocabulary_prompt(vocabulary: list[str] | None) -> str | None:
@@ -115,6 +118,8 @@ class LocalWhisperSTT:
             raise EngineError("Local transcription needs faster-whisper. Install the 'local-ai' extras "
                               "or switch Transcription to Cloud in Settings.") from e
         dev, compute = _device_and_compute(self.device)
+        if dev == "cuda":
+            compute = GPU_COMPUTE_OVERRIDES.get(self.model_name, compute)
         key = (self.model_name, dev)
         with self._cache_lock:
             if key not in self._cache:

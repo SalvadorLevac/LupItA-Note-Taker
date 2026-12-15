@@ -45,7 +45,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "diarization_model": "pyannote/speaker-diarization-community-1",
         "embedding_model": "pyannote/wespeaker-voxceleb-resnet34-LM",
         "ollama_url": "http://localhost:11434",
-        "ollama_model": "llama3.1:8b",
+        "ollama_model": "qwen3:8b",        # recommended for 16 GB RAM; qwen3:14b for 32 GB+
     },
     "cloud": {
         "stt_provider": "deepgram",
@@ -63,7 +63,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
     "transcription": {
         "language": "en",                 # en | es | fr | auto (detect per meeting)
-        "accuracy": "balanced",           # fast (base) | balanced (small) | accurate (large-v3-turbo, best on a GPU)
+        "accuracy": "balanced",           # fast | balanced | accurate (large-v3-turbo) | maximum (large-v3), GPU advised
         "vocabulary": [],                 # names and terms to spell correctly, e.g. ["SKU", "ISO 9001", "EOS"]
     },
     "voices": {

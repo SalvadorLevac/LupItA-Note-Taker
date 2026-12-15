@@ -215,6 +215,17 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
             fail(e)
         return {"ok": True}
 
+    @app.get("/ollama/models")
+    def list_ollama_models():
+        from .engines.base import EngineError
+        from .engines.report import ollama_models
+
+        try:
+            return {"models": ollama_models(svc.settings.get("local", "ollama_url")),
+                    "current": svc.settings.get("local", "ollama_model")}
+        except EngineError as e:
+            fail(e, 503)
+
     @app.get("/templates")
     def templates():
         return {"templates": svc.templates(), "custom_folder": str(svc.templates_dir)}

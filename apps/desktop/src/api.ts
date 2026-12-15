@@ -112,7 +112,7 @@ export interface Settings {
   cloud: Record<string, string>;
   voices: { match_threshold: number };
   report: { default_template: string };
-  transcription: { language: "en" | "es" | "fr" | "auto"; accuracy: "fast" | "balanced" | "accurate"; vocabulary: string[] };
+  transcription: { language: "en" | "es" | "fr" | "auto"; accuracy: "fast" | "balanced" | "accurate" | "maximum"; vocabulary: string[] };
   secrets_set: Record<string, boolean>;
 }
 
@@ -193,6 +193,7 @@ export const api = {
   meetings: (q: string, filter: string, people: string[] = [], match: "any" | "all" = "any") =>
     call<Meeting[]>("GET", `/meetings?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}` +
       `&people=${encodeURIComponent(people.join(","))}&match=${match}`),
+  ollamaModels: () => call<{ models: { name: string; size_gb: number }[]; current: string }>("GET", "/ollama/models"),
   pauseAI: (paused: boolean) => call<{ ai_paused: boolean }>("POST", "/ai/pause", { paused }),
   meeting: (id: string) => call<MeetingDetail>("GET", `/meetings/${id}`),
   renameMeeting: (id: string, title: string) => call<MeetingDetail>("PATCH", `/meetings/${id}`, { title }),

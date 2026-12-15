@@ -59,7 +59,7 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
 
 Prerequisites: Python 3.11, Node 20+, Rust (stable, MSVC), and the Microsoft C++ Build Tools. Two optional extras:
 
-- [Ollama](https://ollama.com) for local reports. After installing it, run `ollama pull llama3.1:8b`.
+- [Ollama](https://ollama.com) for local reports. After installing it, run `ollama pull qwen3:8b`.
 - ffmpeg on your PATH, so recordings are compressed to Opus (otherwise WAV is kept).
 
 ```powershell
@@ -107,7 +107,7 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 50 tests cover:
+The 58 tests cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
