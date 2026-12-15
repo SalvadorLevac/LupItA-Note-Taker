@@ -35,15 +35,15 @@ class PyannoteDiarizer:
         self.device = device
 
     def _pipeline(self):
+        if not self.hf_token:
+            raise EngineError("Speaker recognition is not set up yet: add a free Hugging Face token in Settings "
+                              f"and accept the terms for {self.model} on huggingface.co. Until then speakers are "
+                              "separated by microphone vs. system audio only.")
         try:
             from pyannote.audio import Pipeline
         except ImportError as e:
             raise EngineError("Local speaker recognition needs pyannote.audio (install the 'local-ai' extras) "
                               "or switch Speaker recognition to Cloud in Settings.") from e
-        if not self.hf_token:
-            raise EngineError("Speaker recognition is not set up yet: add a free Hugging Face token in Settings "
-                              f"and accept the terms for {self.model} on huggingface.co. Until then speakers are "
-                              "separated by microphone vs. system audio only.")
         with self._lock:
             if self.model not in self._cache:
                 try:
