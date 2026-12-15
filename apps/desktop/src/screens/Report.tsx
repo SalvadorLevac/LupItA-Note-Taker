@@ -3,6 +3,16 @@ import { api, fmt, SPEAKER_COLORS, type MeetingDetail, type Speaker } from "../a
 import type { Route } from "../App";
 import { PauseIcon, PlayIcon } from "../components/Icons";
 import { useLive } from "../live";
+import TemplatePicker, { useTemplates } from "../components/TemplatePicker";
+
+function SectionBody({ text }: { text: string }) {
+  const lines = text.split("\n").filter((l) => l.trim());
+  const bullets = lines.filter((l) => l.startsWith("- "));
+  if (bullets.length && bullets.length === lines.length) {
+    return <ul style={{ margin: 0, paddingLeft: 20 }}>{bullets.map((b, i) => <li key={i}>{b.slice(2)}</li>)}</ul>;
+  }
+  return <>{lines.map((l, i) => <p key={i} style={{ margin: 0 }}>{l}</p>)}</>;
+}
 
 type Tab = "summary" | "actions" | "decisions" | "topics";
 
@@ -27,6 +37,8 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const audio = useRef<HTMLAudioElement>(null);
+  const [rerunTemplate, setRerunTemplate] = useState<string | null>(null);
+  const templates = useTemplates();
 
   const load = useCallback(() => api.meeting(id).then(setD).catch((e) => setErr(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
@@ -73,14 +85,21 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
           </h1>
           <span className="muted">
             {new Date(m.started_at * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
-            {" · "}{m.type === "in_person" ? "In-person" : "Online"} meeting · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
+            {" · "}{m.source === "imported" ? "Imported recording" : `${m.type === "in_person" ? "In-person" : "Online"} meeting`}
+            {" · "}{templates.find((t) => t.id === (m.template ?? "standard_meeting"))?.name ?? "Standard meeting"} · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
           </span>
         </div>
         <div className="row" style={{ position: "relative" }}>
-          {(m.status === "ready" || m.status === "error") && <button className="btn" onClick={() => api.reprocess(id).then(load)}>Re-run AI</button>}
-          <button className="btn" onClick={() => setExportOpen(!exportOpen)} disabled={processing}>Export ▾</button>
+          {(m.status === "ready" || m.status === "error") && (
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <TemplatePicker value={rerunTemplate ?? m.template ?? "standard_meeting"} onChange={setRerunTemplate} label="Template" />
+              <button className="btn" onClick={() => api.reprocess(id, rerunTemplate ?? m.template ?? undefined).then(load)}
+                title="Transcribe, identify speakers and write the report again">Re-run AI</button>
+            </div>
+          )}
+          <button className="btn" onClick={() => setExportOpen(!exportOpen)} disabled={processing} style={{ alignSelf: "flex-end" }}>Export ▾</button>
           {exportOpen && (
-            <div className="card col" style={{ position: "absolute", right: 0, top: 48, zIndex: 5, padding: 6, gap: 0, boxShadow: "0 8px 24px rgba(0,0,0,.12)" }}>
+            <div className="card col" style={{ position: "absolute", right: 0, top: "100%", marginTop: 6, zIndex: 5, padding: 6, gap: 0, boxShadow: "0 8px 24px rgba(0,0,0,.12)" }}>
               {([["pdf", "PDF"], ["docx", "Word (.docx)"], ["md", "Markdown (.md)"]] as const).map(([f, l]) => (
                 <button key={f} className="btn" style={{ border: 0, textAlign: "left" }}
                   onClick={() => { openExternal(api.exportUrl(id, f)); setExportOpen(false); setToast(`Exporting ${l}…`); }}>{l}</button>
@@ -137,6 +156,12 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
             <div className="col" style={{ gap: 12, fontSize: 15, lineHeight: 1.6 }}>
               {d.summary ? d.summary.text.split(/\n\s*\n/).map((p, i) => <p key={i} style={{ margin: 0 }}>{p}</p>)
                 : <p className="muted" style={{ margin: 0 }}>{processing ? "The summary is being written…" : "No summary yet."}</p>}
+              {d.summary?.sections?.map((sec) => (
+                <div key={sec.title} className="col" style={{ gap: 6, marginTop: 6 }}>
+                  <h2>{sec.title}</h2>
+                  <SectionBody text={sec.content} />
+                </div>
+              ))}
               {d.bookmarks.length > 0 && (
                 <div className="col" style={{ marginTop: 8 }}>
                   <h2>Your bookmarks</h2>

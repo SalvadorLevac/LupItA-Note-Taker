@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
 import { api, type Device, type Settings } from "../api";
+import TemplatePicker from "../components/TemplatePicker";
+
+const PROVIDERS = [
+  ["anthropic", "Claude (Anthropic)", "e.g. claude-haiku-5-5"],
+  ["openai", "OpenAI", "e.g. a GPT model name"],
+  ["groq", "Groq", "e.g. a Llama model on Groq"],
+  ["openrouter", "OpenRouter", "e.g. provider/model-name"],
+  ["custom", "Custom OpenAI-compatible (LM Studio, vLLM…)", "model name served by your endpoint"],
+] as const;
 
 type Voice = { id: string; display_name: string; samples: number; meetings: number };
 
@@ -10,7 +19,8 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
   const [level, setLevel] = useState(0);
   const [voices, setVoices] = useState<Voice[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
-  const [keys, setKeys] = useState({ deepgram_api_key: "", anthropic_api_key: "", huggingface_token: "" });
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [templatesFolder, setTemplatesFolder] = useState("");
 
   const refresh = async (announce = false) => {
     try {
@@ -26,6 +36,7 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
   useEffect(() => {
     refresh();
     api.voices().then(setVoices);
+    api.templates().then((r) => setTemplatesFolder(r.custom_folder)).catch(() => {});
     return () => { api.stopTest().catch(() => {}); };
   }, []);
 
@@ -60,6 +71,7 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
 
   const a = settings.audio;
   const e = settings.engines;
+  const provider = settings.cloud.report_provider || "anthropic";
   const usedFor = (id: string) =>
     [a.online_mic === id && "Online meetings", a.in_person_mic === id && "In-person meetings"].filter(Boolean).join(", ");
 
@@ -153,16 +165,36 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
         {engine("diarization", "Speaker recognition", "Local · pyannote", "Cloud · Deepgram",
           "Voice profiles are always stored on this PC.")}
         {engine("report", "Report (summary, actions, decisions, topics)", `Local · Ollama (${settings.local.ollama_model})`,
-          `Cloud · Claude (${settings.cloud.anthropic_model})`, "With cloud, only the transcript text is sent.")}
+          `Cloud · ${PROVIDERS.find((p) => p[0] === provider)?.[1] ?? "provider"}`, "With cloud, only the transcript text is sent.")}
+        {e.report === "cloud" && (
+          <div className="row" style={{ padding: "0 0 10px" }}>
+            <label className="col small" style={{ flex: "1 1 260px" }}>Cloud report provider
+              <select value={provider} onChange={(ev) => save({ cloud: { report_provider: ev.target.value } })}>
+                {PROVIDERS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            <label className="col small" style={{ flex: "1 1 220px" }}>Model
+              <input type="text" defaultValue={settings.cloud[`${provider}_model`] ?? ""} key={provider}
+                placeholder={PROVIDERS.find((p) => p[0] === provider)?.[2]}
+                onBlur={(ev) => save({ cloud: { [`${provider}_model`]: ev.target.value.trim() } })} />
+            </label>
+            {provider === "custom" && (
+              <label className="col small" style={{ flex: "1 1 260px" }}>Endpoint URL
+                <input type="text" defaultValue={settings.cloud.custom_url ?? ""} placeholder="http://localhost:1234/v1"
+                  onBlur={(ev) => save({ cloud: { custom_url: ev.target.value.trim() } })} />
+              </label>
+            )}
+          </div>
+        )}
         <div className="col" style={{ gap: 10, paddingTop: 10, borderTop: "1px solid #f0f0ec" }}>
           <b>API keys and tokens</b>
           <span className="small muted">Stored in Windows Credential Manager, never in plain files.</span>
           {([["deepgram_api_key", "Deepgram API key (cloud transcription / speakers)"],
-            ["anthropic_api_key", "Anthropic API key (cloud report)"],
+            [`${provider}_api_key`, `${PROVIDERS.find((p) => p[0] === provider)?.[1]} API key (cloud report)${provider === "custom" ? " — optional" : ""}`],
             ["huggingface_token", "Hugging Face token (download local speaker models)"]] as const).map(([k, l]) => (
             <div key={k} className="row">
               <label className="col small" style={{ flex: "1 1 360px" }}>{l} {settings.secrets_set[k] && <span className="badge ready">Saved</span>}
-                <input type="password" value={keys[k]} autoComplete="off" placeholder={settings.secrets_set[k] ? "•••••••• (leave empty to keep)" : "Paste key"}
+                <input type="password" value={keys[k] ?? ""} autoComplete="off" placeholder={settings.secrets_set[k] ? "•••••••• (leave empty to keep)" : "Paste key"}
                   onChange={(ev) => setKeys({ ...keys, [k]: ev.target.value })} />
               </label>
               <button className="btn" disabled={!keys[k]} onClick={async () => { await save({ secrets: { [k]: keys[k] } }); setKeys({ ...keys, [k]: "" }); setMsg("Key saved."); }}>Save</button>
@@ -170,6 +202,16 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
             </div>
           ))}
         </div>
+      </section>
+
+      <section className="card col" style={{ gap: 10 }} aria-labelledby="tpl-h">
+        <h2 id="tpl-h" style={{ fontSize: 17 }}>Summary templates</h2>
+        <span className="small muted">
+          A template adds sections to the report for a type of meeting (for example Yesterday, Today and Blockers for a
+          standup). Add your own as JSON files in <code>{templatesFolder || "the templates folder"}</code>.
+        </span>
+        <TemplatePicker value={settings.report?.default_template ?? "standard_meeting"} label="Default template for new meetings"
+          onChange={(id) => save({ report: { default_template: id } })} />
       </section>
 
       <section className="card col" style={{ gap: 10 }} aria-labelledby="voices-h">

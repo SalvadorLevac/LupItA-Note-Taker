@@ -13,7 +13,8 @@ $extras = if ($CloudOnly) { "windows" } else { "windows,local-ai" }
 .\.venv\Scripts\python -m pip install -e ".[$extras]" pyinstaller
 
 Write-Host "2/3  Freezing the service with PyInstaller (folder build, fast start-up)" -ForegroundColor Cyan
-$collect = @("--collect-all", "uvicorn", "--collect-all", "reportlab", "--collect-all", "docx")
+$collect = @("--collect-all", "uvicorn", "--collect-all", "reportlab", "--collect-all", "docx",
+             "--collect-data", "notetaker_ai")  # built-in summary templates
 if (-not $CloudOnly) { $collect += @("--collect-all", "faster_whisper", "--collect-all", "ctranslate2",
                                       "--collect-all", "pyannote", "--collect-all", "lightning_fabric",
                                       "--collect-all", "speechbrain", "--collect-all", "torchaudio") }

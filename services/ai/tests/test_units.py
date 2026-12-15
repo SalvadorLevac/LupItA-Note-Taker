@@ -55,7 +55,11 @@ def test_extract_json_from_fenced_text():
 
 def test_chunking():
     chunks = chunk_lines(["x" * 100] * 10, limit=250)
-    assert len(chunks) == 5
+    assert len(chunks) == 5  # 100-char lines are bigger than a quarter chunk: no overlap
+    lines = [f"[00:{i:02d}] A: line {i}" for i in range(40)]
+    chunks = chunk_lines(lines, limit=300)
+    assert chunks[1].splitlines()[0] in chunks[0]  # the next chunk repeats context from the previous one
+    assert all(line in "\n".join(chunks) for line in lines)
 
 
 def test_deepgram_parse():

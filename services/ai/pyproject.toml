@@ -38,3 +38,6 @@ include = ["notetaker_ai*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+notetaker_ai = ["templates/*.json"]

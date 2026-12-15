@@ -21,6 +21,7 @@ def view_model(detail: dict) -> dict:
         "meta": f"{started:%a, %b %d, %Y · %I:%M %p} · {'In-person' if m['type'] == 'in_person' else 'Online'} meeting"
                 f" · {round((m['duration_ms'] or 0) / 60000)} min · {len(detail['speakers'])} speakers",
         "summary": (detail["summary"] or {}).get("text") or "",
+        "sections": (detail["summary"] or {}).get("sections") or [],
         "actions": [{"text": a["text"], "owner": names.get(a["owner_id"]) or "Unassigned", "due": a["due"] or "",
                      "done": a["status"] == "done", "time": _ts(a["source_ms"])} for a in detail["action_items"]],
         "decisions": [{"text": d["text"], "time": _ts(d["source_ms"])} for d in detail["decisions"]],
@@ -39,6 +40,8 @@ def safe_filename(title: str) -> str:
 def to_markdown(detail: dict) -> str:
     v = view_model(detail)
     out = [f"# {v['title']}", "", f"_{v['meta']}_", "", "## Summary", "", v["summary"] or "_No summary._", ""]
+    for sec in v["sections"]:
+        out += [f"## {sec['title']}", "", sec["content"], ""]
     out += ["## Action items", ""]
     out += [f"- [{'x' if a['done'] else ' '}] {a['text']} — **{a['owner']}**" + (f", due {a['due']}" if a["due"] else "")
             + f" ({a['time']})" for a in v["actions"]] or ["_None._"]
@@ -65,6 +68,13 @@ def to_docx(detail: dict, path: Path) -> None:
     doc.add_heading("Summary", level=1)
     for para in (v["summary"] or "No summary.").split("\n\n"):
         doc.add_paragraph(para.strip())
+    for sec in v["sections"]:
+        doc.add_heading(sec["title"], level=1)
+        for line in sec["content"].splitlines():
+            if line.startswith("- "):
+                doc.add_paragraph(line[2:], style="List Bullet")
+            elif line.strip():
+                doc.add_paragraph(line)
     doc.add_heading("Action items", level=1)
     if v["actions"]:
         t = doc.add_table(rows=1, cols=5)
@@ -108,6 +118,13 @@ def to_pdf(detail: dict, path: Path) -> None:
     h2 = ParagraphStyle("h2", parent=ss["Heading2"], fontSize=14, textColor=colors.HexColor("#0F766E"), spaceBefore=12)
     story = [Paragraph(e(v["title"]), h1), Paragraph(e(v["meta"]), small), Spacer(1, 10), Paragraph("Summary", h2)]
     story += [Paragraph(e(p.strip()), body) for p in (v["summary"] or "No summary.").split("\n\n")]
+    for sec in v["sections"]:
+        story.append(Paragraph(e(sec["title"]), h2))
+        bullets = [ln[2:] for ln in sec["content"].splitlines() if ln.startswith("- ")]
+        if bullets:
+            story.append(ListFlowable([ListItem(Paragraph(e(b), body)) for b in bullets], bulletType="bullet"))
+        else:
+            story.append(Paragraph(e(sec["content"]), body))
     story.append(Paragraph("Action items", h2))
     if v["actions"]:
         data = [["", "Action", "Owner", "Due", "Time"]] + [

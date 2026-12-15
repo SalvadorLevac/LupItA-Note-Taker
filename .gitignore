@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+*.pyc
+build/
+*.spec
+apps/desktop/src-tauri/gen/
+.pytest_cache/

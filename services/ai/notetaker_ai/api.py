@@ -21,12 +21,19 @@ from .service import Service
 
 log = logging.getLogger(__name__)
 
+MAX_IMPORT_BYTES = 2 * 1024 ** 3
+
 
 class StartBody(BaseModel):
     title: str = "Untitled meeting"
     mode: Literal["online", "in_person"] = "online"
     device_id: str | None = None
     capture_system: bool | None = None
+    template: str | None = None
+
+
+class ReprocessBody(BaseModel):
+    template: str | None = None
 
 
 class PauseBody(BaseModel):
@@ -126,7 +133,7 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
     @app.post("/recording")
     def rec_start(body: StartBody):
         try:
-            return svc.start_recording(body.title, body.mode, body.device_id, body.capture_system)
+            return svc.start_recording(body.title, body.mode, body.device_id, body.capture_system, body.template)
         except Exception as e:
             fail(e, 409 if "already" in str(e) else 400)
 
@@ -136,6 +143,15 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
             return svc.pause(body.paused)
         except RuntimeError as e:
             fail(e, 409)
+
+    @app.post("/recording/microphone")
+    def rec_mic(body: TestBody):
+        try:
+            return svc.switch_mic(body.device_id)
+        except RuntimeError as e:
+            fail(e, 409)
+        except Exception as e:
+            fail(e)
 
     @app.post("/recording/bookmarks")
     def rec_bookmark(body: BookmarkBody):
@@ -187,10 +203,36 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
         return {"ok": True}
 
     @app.post("/meetings/{mid}/reprocess")
-    def reprocess(mid: str):
+    def reprocess(mid: str, body: ReprocessBody | None = None):
         detail_or_404(mid)
-        svc.enqueue(mid)
+        try:
+            svc.reprocess(mid, body.template if body else None)
+        except ValueError as e:
+            fail(e)
         return {"ok": True}
+
+    @app.get("/templates")
+    def templates():
+        return {"templates": svc.templates(), "custom_folder": str(svc.templates_dir)}
+
+    @app.post("/meetings/import")
+    async def import_audio(request: Request, filename: str, title: str | None = None, template: str | None = None,
+                           mode: Literal["online", "in_person"] = "in_person"):
+        """Body = the raw file bytes (streamed to disk, so large files are fine)."""
+        fd, tmp = tempfile.mkstemp(prefix="notetaker-import-", suffix=Path(filename).suffix)
+        size = 0
+        with os.fdopen(fd, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_IMPORT_BYTES:
+                    f.close()
+                    Path(tmp).unlink(missing_ok=True)
+                    fail(ValueError("The file is larger than 2 GB."), 413)
+                f.write(chunk)
+        try:
+            return await asyncio.to_thread(svc.import_audio, Path(tmp), filename, title, template, mode)
+        except ValueError as e:
+            fail(e)
 
     @app.get("/meetings/{mid}/audio")
     def audio(mid: str):

@@ -16,6 +16,16 @@ export interface Meeting {
   people?: string | null;
   topic_names?: string | null;
   progress?: string | null;
+  template?: string | null;
+  source?: "recorded" | "imported";
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+  sections: { title: string; instruction: string; format: string }[];
+  custom: boolean;
 }
 
 export interface Speaker {
@@ -54,7 +64,7 @@ export interface MeetingDetail {
   meeting: Meeting;
   speakers: Speaker[];
   segments: Segment[];
-  summary: { text: string; engine: string | null; model: string | null } | null;
+  summary: { text: string; engine: string | null; model: string | null; sections: { title: string; content: string }[] } | null;
   action_items: ActionItem[];
   decisions: { id: string; text: string; source_ms: number | null }[];
   topics: { id: string; name: string; start_ms: number | null; end_ms: number | null }[];
@@ -97,6 +107,7 @@ export interface Settings {
   local: Record<string, string>;
   cloud: Record<string, string>;
   voices: { match_threshold: number };
+  report: { default_template: string };
   secrets_set: Record<string, boolean>;
 }
 
@@ -158,8 +169,18 @@ export const api = {
   testMic: (device_id: string | null) => call("POST", "/devices/test", { device_id }),
   stopTest: () => call("DELETE", "/devices/test"),
   status: () => call<RecordingStatus>("GET", "/recording"),
-  start: (b: { title: string; mode: MeetingType; device_id: string | null; capture_system: boolean }) =>
+  start: (b: { title: string; mode: MeetingType; device_id: string | null; capture_system: boolean; template: string }) =>
     call<RecordingStatus>("POST", "/recording", b),
+  switchMic: (device_id: string | null) => call<RecordingStatus>("POST", "/recording/microphone", { device_id }),
+  templates: () => call<{ templates: Template[]; custom_folder: string }>("GET", "/templates"),
+  importAudio: async (file: File, template: string) => {
+    const r = await fetch(
+      `${base}/meetings/import?filename=${encodeURIComponent(file.name)}&template=${encodeURIComponent(template)}`,
+      { method: "POST", headers: { "X-NoteTaker-Token": token, "Content-Type": "application/octet-stream" }, body: file },
+    );
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `${r.status}`);
+    return (await r.json()) as Meeting;
+  },
   pause: (paused: boolean) => call<RecordingStatus>("POST", "/recording/pause", { paused }),
   bookmark: (note: string) => call<{ at_ms: number; note: string }>("POST", "/recording/bookmarks", { note }),
   stop: () => call<Meeting>("POST", "/recording/stop"),
@@ -168,7 +189,7 @@ export const api = {
   meeting: (id: string) => call<MeetingDetail>("GET", `/meetings/${id}`),
   renameMeeting: (id: string, title: string) => call<MeetingDetail>("PATCH", `/meetings/${id}`, { title }),
   deleteMeeting: (id: string) => call("DELETE", `/meetings/${id}`),
-  reprocess: (id: string) => call("POST", `/meetings/${id}/reprocess`),
+  reprocess: (id: string, template?: string) => call("POST", `/meetings/${id}/reprocess`, { template: template ?? null }),
   updateSpeaker: (id: string, patch: { name?: string; remember?: boolean }) =>
     call<{ voice_saved: boolean }>("PATCH", `/speakers/${id}`, patch),
   updateAction: (id: string, patch: { owner_id?: string | null; done?: boolean; text?: string; due?: string }) =>

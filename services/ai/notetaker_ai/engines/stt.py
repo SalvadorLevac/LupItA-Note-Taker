@@ -30,6 +30,22 @@ def _device_and_compute(device: str) -> tuple[str, str]:
     return "cpu", "int8"
 
 
+def vad_parameters() -> dict:
+    """Silero VAD settings tuned by Meetily: lenient enough to keep quiet speech and natural pauses,
+    strict enough that silence never reaches Whisper (which tends to 'hallucinate' text on silence)."""
+    params = {"threshold": 0.5, "neg_threshold": 0.35, "min_speech_duration_ms": 250,
+              "min_silence_duration_ms": 500, "speech_pad_ms": 300}
+    try:
+        from faster_whisper.vad import VadOptions
+
+        VadOptions(**params)
+    except TypeError:  # older faster-whisper without neg_threshold
+        params.pop("neg_threshold")
+    except ImportError:
+        pass
+    return params
+
+
 class LocalWhisperSTT:
     """faster-whisper (CTranslate2). Models download once from Hugging Face on first use."""
 
@@ -59,7 +75,8 @@ class LocalWhisperSTT:
         model = self._model()
         segments, _info = model.transcribe(
             audio.astype(np.float32), language="en", word_timestamps=True,
-            vad_filter=True, beam_size=1 if live else 5, condition_on_previous_text=not live,
+            vad_filter=True, vad_parameters=vad_parameters(), beam_size=1 if live else 5,
+            condition_on_previous_text=not live,
         )
         words: list[Word] = []
         texts: list[str] = []

@@ -50,15 +50,24 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cloud": {
         "stt_provider": "deepgram",
         "deepgram_model": "nova-3",
-        "report_provider": "anthropic",
+        "report_provider": "anthropic",   # anthropic | openai | groq | openrouter | custom
         "anthropic_model": "claude-haiku-5-5",
+        "openai_model": "",
+        "groq_model": "",
+        "openrouter_model": "",
+        "custom_model": "",
+        "custom_url": "",                 # e.g. http://localhost:1234/v1 for LM Studio
+    },
+    "report": {
+        "default_template": "standard_meeting",
     },
     "voices": {
         "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice
     },
 }
 
-SECRET_NAMES = ("deepgram_api_key", "anthropic_api_key", "huggingface_token")
+SECRET_NAMES = ("deepgram_api_key", "anthropic_api_key", "openai_api_key", "groq_api_key", "openrouter_api_key",
+                "custom_api_key", "huggingface_token")
 
 
 def _merge(base: dict, override: dict) -> dict:

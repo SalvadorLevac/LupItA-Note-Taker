@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..config import Settings
-from .report import AnthropicReport, OllamaReport
+from .report import AnthropicReport, OllamaReport, OpenAICompatibleReport
 from .speakers import DeepgramDiarizer, PyannoteDiarizer, VoiceEmbedder
 from .stt import DeepgramSTT, LocalWhisperSTT
 
@@ -45,7 +45,11 @@ class Engines:
 
     def report(self):
         if self.s.get("engines", "report") == "cloud":
-            return AnthropicReport(self.s.secret("anthropic_api_key"), self.s.get("cloud", "anthropic_model"))
+            provider = self.s.get("cloud", "report_provider") or "anthropic"
+            if provider == "anthropic":
+                return AnthropicReport(self.s.secret("anthropic_api_key"), self.s.get("cloud", "anthropic_model"))
+            return OpenAICompatibleReport(provider, self.s.secret(f"{provider}_api_key"),
+                                          self.s.get("cloud", f"{provider}_model"), self.s.get("cloud", "custom_url"))
         return OllamaReport(self._local("ollama_url"), self._local("ollama_model"))
 
     def match_threshold(self) -> float:

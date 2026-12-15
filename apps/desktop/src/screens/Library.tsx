@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmt, type Meeting } from "../api";
 import type { Route } from "../App";
 import { useLive } from "../live";
+import TemplatePicker from "../components/TemplatePicker";
 
 const FILTERS = [
   ["all", "All meetings"],
@@ -24,6 +25,22 @@ export default function Library({ go }: { go: (r: Route) => void }) {
   const [filter, setFilter] = useState("all");
   const [rows, setRows] = useState<Meeting[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [importTemplate, setImportTemplate] = useState("standard_meeting");
+  const [importing, setImporting] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const importFile = async (file: File) => {
+    setImporting(`Importing ${file.name}…`);
+    setErr(null);
+    try {
+      const m = await api.importAudio(file, importTemplate);
+      setImporting(null);
+      go({ name: "report", id: m.id });
+    } catch (e) {
+      setImporting(null);
+      setErr((e as Error).message);
+    }
+  };
 
   const load = useCallback(() => {
     api.meetings(q, filter).then(setRows).catch((e) => setErr(e.message));
@@ -45,11 +62,19 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           <h1>Meetings</h1>
           <span className="muted">{rows ? `${rows.length} meeting${rows.length === 1 ? "" : "s"}` : "Loading…"}</span>
         </div>
-        <label className="col small muted">
-          Search titles, transcripts and people
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" style={{ width: 320 }} />
-        </label>
+        <div className="row" style={{ alignItems: "flex-end" }}>
+          <label className="col small muted">
+            Search titles, transcripts and people
+            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" style={{ width: 300 }} />
+          </label>
+          <TemplatePicker value={importTemplate} onChange={setImportTemplate} label="Template for imports" />
+          <button className="btn" disabled={!!importing} onClick={() => fileInput.current?.click()}
+            title="Transcribe an existing recording (mp3, m4a, wav, mp4, …)">Import audio…</button>
+          <input ref={fileInput} type="file" hidden accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.wma,.webm,.mp4,.mkv,.mov"
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
+        </div>
       </div>
+      {importing && <div className="banner">{importing}</div>}
       <div className="row">
         {FILTERS.map(([id, label]) => (
           <button key={id} className={`chip ${filter === id ? "on" : ""}`} onClick={() => setFilter(id)}>{label}</button>
@@ -68,7 +93,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
                   <div style={{ fontWeight: 600 }}>{m.title}</div>
                   <div className="small muted">{m.topic_names || (m.status === "ready" ? "" : m.progress ?? "")}</div>
                 </td>
-                <td>{m.type === "in_person" ? "In-person" : "Online"}</td>
+                <td>{m.source === "imported" ? "Imported" : m.type === "in_person" ? "In-person" : "Online"}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{new Date(m.started_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</td>
                 <td style={{ fontVariantNumeric: "tabular-nums" }}>{m.duration_ms ? fmt(m.duration_ms) : "—"}</td>
                 <td>{m.people || "—"}</td>

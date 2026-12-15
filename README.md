@@ -22,7 +22,21 @@ scripts/             Windows build script
    5. Everything is saved in SQLite with full-text search.
 4. **Edit the results.** You can name speakers (tick "Remember voice" to save their voice profile), change action-item owners, mark items done, and export.
 
-You choose each AI engine in **Settings → AI engines**, and each one can be set to Local or Cloud.
+You choose each AI engine in **Settings → AI engines**, and each one can be set to Local or Cloud. For the cloud report, the provider can be Claude, OpenAI, Groq, OpenRouter or any OpenAI-compatible endpoint (LM Studio, vLLM and others).
+
+### More features
+
+- **Summary templates.** Pick a template when you start a meeting, import a file, or re-run the AI. Each one adds sections to the report:
+  - *Daily standup*: Yesterday, Today, Blockers.
+  - *Project sync*: milestones, risks and more.
+  - *Sprint retrospective*: what to start, stop and continue.
+  - *Client call*: goals, deliverables, terms and concerns.
+
+  To add your own, put JSON files in `%LOCALAPPDATA%\NoteTaker\templates\` (see `services/ai/notetaker_ai/templates/` for the format).
+- **Import audio.** In the Library, **Import audio…** turns an existing recording (mp3, m4a, wav, mp4, …) into a meeting with transcript, speakers and report. Formats other than WAV need ffmpeg.
+- **Change microphone mid-meeting.** Pick another mic during a recording and it keeps going. If a USB or Bluetooth mic is unplugged, NoteTaker switches to the Windows default mic within about 3 s and tells you.
+- **Cleaner audio.** Quiet microphones are brought to a steady speech level before transcription. A soft limiter handles loud peaks instead of turning the whole recording down. Whisper's voice detection uses tuned settings so silence is not turned into made-up text.
+- **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
 
 ## Run it on Windows (development)
 
@@ -76,12 +90,14 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 16 tests cover:
+The 30 tests cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
 - search and filters, exports, the WebSocket live transcript and API auth;
-- report failure handling, report JSON parsing and owner mapping.
+- report failure handling, report JSON parsing and owner mapping;
+- templates (including custom ones), report providers, reasoning removal and retries;
+- switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database.
 
 ## Where data lives
 
@@ -93,9 +109,22 @@ The 16 tests cover:
 
 The service listens on `127.0.0.1` only and requires a random token that the app generates at each launch.
 
+## Credits
+
+Several of these features are adapted from [Meetily](https://github.com/Zackriya-Solutions/meetily) (MIT License, © 2024 Zackriya Solutions):
+
+- the summary template format and sections;
+- the provider list;
+- the reasoning-removal and prompt rules;
+- the voice-detection settings;
+- the microphone loudness and limiting approach;
+- the device-disconnect fallback and audio import.
+
+They were re-implemented in Python for this project.
+
 ## Known limits of this MVP
 
-- The live preview always runs locally, and the microphone can't be changed during a recording (stop first).
+- The live preview always runs locally.
 - "Noise suppression" is a high-pass filter for rumble and hum; a neural denoiser (e.g. RNNoise) is a planned upgrade.
 - Speaker labels in the live preview are "You/Others/Live"; real names appear after Stop.
 - Exports open in your default browser, which downloads the file.

@@ -97,6 +97,11 @@ class Recorder:
         self.listeners: list[Listener] = []
         self.paused = False
         self.warnings: list[str] = []
+        self.mic_stream: InputStream | None = None
+        self.mic_kind = "mic" if mode == "online" else "room"
+        self._last_mic_data = 0.0
+        self._mic_lock = threading.Lock()
+        self._last_fallback = 0.0
         self._active_seconds = 0.0
         self._last_tick: float | None = None
         self._stop = threading.Event()
@@ -105,9 +110,10 @@ class Recorder:
     # --- lifecycle ------------------------------------------------------------
     def start(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        mic_kind = "mic" if self.mode == "online" else "room"
+        mic_kind = self.mic_kind
         self.tracks[mic_kind] = Track(mic_kind, self.folder / f"{mic_kind}.pcm", self.denoise)
-        self.streams.append(self.backend.open_input(self.mic_id, self._feed(mic_kind)))
+        self.mic_stream = self.backend.open_input(self.mic_id, self._feed(mic_kind))
+        self._last_mic_data = time.monotonic()
         if self.capture_system:
             self.tracks["system"] = Track("system", self.folder / "system.pcm", False)
             try:
@@ -125,12 +131,13 @@ class Recorder:
 
     def resume(self) -> None:
         self._last_tick = time.monotonic()
+        self._last_mic_data = time.monotonic()
         self.paused = False
 
     def stop(self) -> dict[str, Path]:
         self._tick()
         self._stop.set()
-        for s in self.streams:
+        for s in self.streams + ([self.mic_stream] if self.mic_stream else []):
             try:
                 s.stop()
             except Exception:
@@ -153,9 +160,50 @@ class Recorder:
     def levels(self) -> dict[str, float]:
         return {k: (0.0 if self.paused else round(t.level, 3)) for k, t in self.tracks.items()}
 
+    # --- microphone changes (idea from Meetily's device monitor) -----------------
+    def switch_mic(self, device_id: str | None, reason: str | None = None) -> None:
+        """Change microphone without stopping the recording. The new stream is opened first, so a
+        failure leaves the old mic running; the clock thread pads the short gap with silence."""
+        with self._mic_lock:
+            new = self.backend.open_input(device_id, self._feed(self.mic_kind))
+            old, self.mic_stream = self.mic_stream, new
+            self.mic_id = device_id
+            self._last_mic_data = time.monotonic()
+        if old:
+            try:
+                old.stop()
+            except Exception:
+                log.warning("old microphone did not stop cleanly", exc_info=True)
+        if reason:
+            self.warnings.append(reason)
+
+    def _check_mic(self) -> None:
+        """If the mic sends nothing for 3 s (unplugged USB/Bluetooth), fall back to the default mic."""
+        now = time.monotonic()
+        if self.paused or now - self._last_mic_data < 3.0 or now - self._last_fallback < 10.0:
+            return
+        self._last_fallback = now
+        lost = self.mic_id or "the default microphone"
+        try:
+            available = {d.id for d in self.backend.list_inputs()}
+        except Exception:
+            available = set()
+        if self.mic_id and self.mic_id in available:
+            target, msg = self.mic_id, f"Microphone '{lost}' stopped sending audio; reconnected to it."
+        else:
+            target, msg = None, f"Microphone '{lost}' was disconnected; switched to the Windows default microphone."
+        try:
+            self.switch_mic(target, msg)
+        except Exception as e:
+            log.warning("mic fallback failed: %s", e)
+            if not self.warnings or not self.warnings[-1].startswith("No microphone"):
+                self.warnings.append(f"No microphone is sending audio ({e}). Check the connection.")
+
     # --- internals ------------------------------------------------------------
     def _feed(self, kind: str):
         def cb(x: np.ndarray) -> None:
+            if kind == self.mic_kind:
+                self._last_mic_data = time.monotonic()
             if self.paused or self._stop.is_set():
                 return
             self.tracks[kind].write(x, self.listeners)
@@ -182,6 +230,7 @@ class Recorder:
                 continue
             self._tick()
             self._pad_all()
+            self._check_mic()
 
 
 class MicTester:

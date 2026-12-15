@@ -1,0 +1,26 @@
+{
+  "name": "Client call",
+  "description": "Sales or account calls: client goals, deliverables and terms.",
+  "sections": [
+    {
+      "title": "Client goals & success criteria",
+      "instruction": "What the client wants to achieve and how they will measure success.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Agreed deliverables",
+      "instruction": "Deliverables agreed, with owner and due date if said.",
+      "format": "list"
+    },
+    {
+      "title": "Commercial terms discussed",
+      "instruction": "Pricing, SLAs, payment terms or contract items mentioned.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Client concerns",
+      "instruction": "Concerns, objections, blockers or escalations the client raised.",
+      "format": "list"
+    }
+  ]
+}

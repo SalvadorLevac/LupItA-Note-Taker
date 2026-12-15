@@ -81,6 +81,13 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(meeting_id UNINDEXED, text);
 """
 
+# (table, column, definition) added after v0.1.0; applied once to existing databases
+MIGRATIONS = [
+    ("meetings", "template", "TEXT"),
+    ("meetings", "source", "TEXT NOT NULL DEFAULT 'recorded'"),   # recorded | imported
+    ("summaries", "sections_json", "TEXT"),
+]
+
 
 def new_id() -> str:
     return str(uuid.uuid4())
@@ -104,6 +111,10 @@ class DB:
         self._local = threading.local()
         with self.tx() as c:
             c.executescript(SCHEMA)
+            for table, column, definition in MIGRATIONS:
+                cols = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                if column not in cols:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -129,11 +140,13 @@ class DB:
             c.execute(sql, tuple(args))
 
     # --- meetings -------------------------------------------------------------
-    def create_meeting(self, title: str, mtype: str, mic_device: str | None) -> dict:
+    def create_meeting(self, title: str, mtype: str, mic_device: str | None, template: str | None = None,
+                       source: str = "recorded", status: str = "recording") -> dict:
         mid = new_id()
         self.run(
-            "INSERT INTO meetings(id,team_id,title,type,started_at,mic_device,status,updated_at) VALUES (?,?,?,?,?,?,?,?)",
-            (mid, LOCAL_TEAM, title, mtype, now(), mic_device, "recording", now()),
+            "INSERT INTO meetings(id,team_id,title,type,started_at,mic_device,status,updated_at,template,source)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (mid, LOCAL_TEAM, title, mtype, now(), mic_device, status, now(), template, source),
         )
         return self.meeting(mid)
 
@@ -229,8 +242,10 @@ class DB:
                 )
                 c.execute("INSERT INTO segments_fts(meeting_id,text) VALUES (?,?)", (mid, seg["text"]))
             if report:
-                c.execute("INSERT INTO summaries(id,meeting_id,text,engine,model,created_at) VALUES (?,?,?,?,?,?)",
-                          (new_id(), mid, report.get("summary", ""), engine, model, now()))
+                c.execute("INSERT INTO summaries(id,meeting_id,text,engine,model,created_at,sections_json)"
+                          " VALUES (?,?,?,?,?,?,?)",
+                          (new_id(), mid, report.get("summary", ""), engine, model, now(),
+                           json.dumps(report.get("sections") or [])))
                 for a in report.get("action_items", []):
                     owner = key_to_id.get(a.get("owner_key"))
                     c.execute(
@@ -259,7 +274,10 @@ class DB:
                          " WHERE meeting_id=? AND is_live=0 ORDER BY start_ms", (mid,))
         segments = refined or self.q("SELECT id,speaker_id,live_label,start_ms,end_ms,text,is_live FROM segments"
                                      " WHERE meeting_id=? ORDER BY start_ms", (mid,))
-        summary = self.one("SELECT text, engine, model FROM summaries WHERE meeting_id=? ORDER BY created_at DESC", (mid,))
+        summary = self.one("SELECT text, engine, model, sections_json FROM summaries WHERE meeting_id=?"
+                           " ORDER BY created_at DESC", (mid,))
+        if summary:
+            summary["sections"] = json.loads(summary.pop("sections_json") or "[]")
         return {
             "meeting": m,
             "speakers": speakers,

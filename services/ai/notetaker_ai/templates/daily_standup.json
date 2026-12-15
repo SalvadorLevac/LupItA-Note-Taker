@@ -1,0 +1,21 @@
+{
+  "name": "Daily standup",
+  "description": "Time-boxed daily updates for engineering and product teams.",
+  "sections": [
+    {
+      "title": "Yesterday",
+      "instruction": "What each person completed since the last standup, as short bullets starting with the person's name.",
+      "format": "list"
+    },
+    {
+      "title": "Today",
+      "instruction": "What each person plans to work on today, as short bullets starting with the person's name.",
+      "format": "list"
+    },
+    {
+      "title": "Blockers",
+      "instruction": "Impediments raised, who is blocked and who can help, if said.",
+      "format": "list"
+    }
+  ]
+}

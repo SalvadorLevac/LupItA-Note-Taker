@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, fmt, type Device, type MeetingType, type RecordingStatus, type Settings } from "../api";
 import type { Route } from "../App";
 import { useLive } from "../live";
+import TemplatePicker from "../components/TemplatePicker";
 
 interface Line { id: string; start_ms: number; text: string; label: string }
 
@@ -20,6 +21,7 @@ export default function Recording({ go, status, settings }: { go: (r: Route) => 
   const [loopback, setLoopback] = useState(false);
   const [mic, setMic] = useState<string>("");
   const [captureSystem, setCaptureSystem] = useState(settings.audio.capture_system_audio);
+  const [template, setTemplate] = useState(settings.report?.default_template ?? "standard_meeting");
   const [lines, setLines] = useState<Line[]>([]);
   const [notes, setNotes] = useState<{ at_ms: number; note: string }[]>([]);
   const [draft, setDraft] = useState("");
@@ -84,7 +86,7 @@ export default function Recording({ go, status, settings }: { go: (r: Route) => 
       setLines([]);
       setNotes([]);
       const name = title.trim() || `${mode === "online" ? "Online" : "In-person"} meeting ${new Date().toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
-      await api.start({ title: name, mode, device_id: mic || null, capture_system: mode === "online" && captureSystem });
+      await api.start({ title: name, mode, device_id: mic || null, capture_system: mode === "online" && captureSystem, template });
     } catch (e) {
       setMsg((e as Error).message);
     } finally {
@@ -123,12 +125,15 @@ export default function Recording({ go, status, settings }: { go: (r: Route) => 
           <label className="small muted" htmlFor="title">Meeting title</label>
           <input id="title" type="text" value={rec ? status.title : title} disabled={rec} onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Q1 roadmap sync" style={{ minWidth: 340, fontSize: 20, fontWeight: 700, minHeight: 44 }} />
-          <div className="seg" role="group" aria-label="Meeting type" style={{ marginTop: 6 }}>
-            {(["online", "in_person"] as const).map((m) => (
-              <button key={m} aria-pressed={recMode === m} className={recMode === m ? "on" : ""} disabled={rec} onClick={() => setMode(m)}>
-                {m === "online" ? "Online meeting" : "In-person meeting"}
-              </button>
-            ))}
+          <div className="row" style={{ marginTop: 6, alignItems: "flex-end" }}>
+            <div className="seg" role="group" aria-label="Meeting type">
+              {(["online", "in_person"] as const).map((m) => (
+                <button key={m} aria-pressed={recMode === m} className={recMode === m ? "on" : ""} disabled={rec} onClick={() => setMode(m)}>
+                  {m === "online" ? "Online meeting" : "In-person meeting"}
+                </button>
+              ))}
+            </div>
+            {!rec && <TemplatePicker value={template} onChange={setTemplate} />}
           </div>
         </div>
         <div className="row">
@@ -164,8 +169,19 @@ export default function Recording({ go, status, settings }: { go: (r: Route) => 
         </div>
         <div className="col" style={{ flex: "0 1 340px" }}>
           <label htmlFor="mic" className="small" style={{ color: "#b9bcc0" }}>Microphone</label>
-          <select id="mic" value={rec ? status.device_id ?? "" : mic} disabled={rec} title={rec ? "Stop the recording to change microphone" : ""}
-            onChange={(e) => setMic(e.target.value)}>
+          <select id="mic" value={rec ? status.device_id ?? "" : mic} disabled={busy}
+            onChange={async (e) => {
+              const id = e.target.value;
+              setMic(id);
+              if (rec) {
+                try {
+                  await api.switchMic(id || null);
+                  setMsg(`Switched to ${devices.find((d) => d.id === id)?.name ?? "the default microphone"}; recording continues.`);
+                } catch (err) {
+                  setMsg((err as Error).message);
+                }
+              }
+            }}>
             <option value="">System default</option>
             {devices.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.kind})</option>)}
           </select>

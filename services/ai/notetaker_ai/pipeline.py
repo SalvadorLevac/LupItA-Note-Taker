@@ -7,11 +7,12 @@ from typing import Callable
 
 import numpy as np
 
-from .audio.util import SR, mix, read_wav
+from .audio.util import SR, mix, normalize_loudness, read_wav
 from .db import DB
 from .engines.base import EngineError, Turn, Word
 from .engines.report import generate_report
 from .engines.speakers import TrackEnergyDiarizer
+from .templates import get_template
 
 log = logging.getLogger(__name__)
 
@@ -95,10 +96,18 @@ def match_profiles(embeddings: dict[str, np.ndarray], profiles: list[dict], mode
 
 
 def load_tracks(db: DB, meeting_id: str) -> dict[str, np.ndarray]:
-    return {t["kind"]: read_wav(Path(t["path"])) for t in db.tracks(meeting_id) if t["kind"] != "playback"}
+    """Microphone-type tracks are loudness-normalized; system audio is already mastered by the meeting app."""
+    out = {}
+    for t in db.tracks(meeting_id):
+        if t["kind"] == "playback":
+            continue
+        x = read_wav(Path(t["path"]))
+        out[t["kind"]] = normalize_loudness(x) if t["kind"] in ("mic", "room", "imported") else x
+    return out
 
 
-def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambda s: None) -> None:
+def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambda s: None,
+                    templates_dir: Path | None = None) -> None:
     meeting = db.meeting(meeting_id)
     if not meeting:
         raise ValueError("meeting not found")
@@ -164,7 +173,11 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         try:
             rep = engines.report()
             engine_name, model = rep.name, getattr(rep, "model", None)
-            report = generate_report(rep, segments, names)
+            template = get_template(meeting.get("template"), templates_dir)
+            if template is None:
+                warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
+                template = get_template(None, templates_dir)
+            report = generate_report(rep, segments, names, template)
         except EngineError as e:
             warnings.append(f"Report not generated: {e}")
         except Exception as e:  # bad JSON etc.

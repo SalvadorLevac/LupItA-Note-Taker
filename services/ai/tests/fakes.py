@@ -12,9 +12,10 @@ from notetaker_ai.engines.base import Diarization, Transcript, Turn, Word
 
 
 class _ThreadStream(InputStream):
-    def __init__(self, cb, freq: float, silent: bool = False):
+    def __init__(self, cb, freq: float, silent: bool = False, dies_after: float | None = None):
         self._stop = threading.Event()
         self.cb, self.freq, self.silent = cb, freq, silent
+        self.dies_at = None if dies_after is None else __import__("time").monotonic() + dies_after
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
 
@@ -24,6 +25,8 @@ class _ThreadStream(InputStream):
         while not self._stop.wait(0.05):
             if self.silent:  # like WASAPI loopback when nothing plays: no callbacks at all
                 continue
+            if self.dies_at is not None and __import__("time").monotonic() > self.dies_at:
+                continue  # like an unplugged USB mic: the stream stays open but no audio arrives
             t = (np.arange(block) + n) / SR
             self.cb((0.3 * np.sin(2 * np.pi * self.freq * t)).astype(np.float32))
             n += block
@@ -36,17 +39,22 @@ class _ThreadStream(InputStream):
 class FakeBackend(Backend):
     supports_loopback = True
 
-    def __init__(self, silent_loopback: bool = False):
+    def __init__(self, silent_loopback: bool = False, unplug: str | None = None, unplug_after: float = 1.0):
         self.silent_loopback = silent_loopback
         self.opened: list[str | None] = []
+        self.unplug, self.unplug_after = unplug, unplug_after
 
     def list_inputs(self):
-        return [Device("Microphone Array (Realtek)", "Microphone Array (Realtek)", "Built-in", True),
+        devs = [Device("Microphone Array (Realtek)", "Microphone Array (Realtek)", "Built-in", True),
                 Device("USB Webcam Microphone", "USB Webcam Microphone", "USB")]
+        if self.unplug and len(self.opened) and self.opened[-1] == self.unplug:
+            devs = [d for d in devs if d.id != self.unplug]
+        return devs
 
     def open_input(self, device_id, cb):
         self.opened.append(device_id)
-        return _ThreadStream(cb, 220)
+        dies = self.unplug_after if (self.unplug and device_id == self.unplug) else None
+        return _ThreadStream(cb, 220, dies_after=dies)
 
     def open_loopback(self, cb):
         return _ThreadStream(cb, 440, silent=self.silent_loopback)
@@ -97,7 +105,13 @@ class FakeReport:
         # The owner is whoever spoke at 00:01 ("I'll send the notes"): pick the second speaker name in the list
         first_line_names = [line.split("] ", 1)[1].split(":")[0] for line in user.splitlines() if line.startswith("[")]
         owner = first_line_names[1] if len(first_line_names) > 1 else None
-        return json.dumps({
+        self.last_user = user
+        sections = []
+        if '"Blockers"' in user:  # daily standup template asked for extra sections
+            sections = [{"title": "Yesterday", "content": ["Maria shipped the export"]},
+                        {"title": "Today", "content": "Testing"}]
+        return "<think>Let me plan the JSON first.</think>" + json.dumps({
+            "sections": sections,
             "summary": "The team agreed to ship on Friday.",
             "action_items": [{"text": "Send the notes", "owner": owner, "due": None, "timestamp": "00:01"}],
             "decisions": [{"text": "Ship on Friday", "timestamp": "00:02"}],
