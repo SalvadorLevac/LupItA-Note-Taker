@@ -31,11 +31,17 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
   - *Project sync*: milestones, risks and more.
   - *Sprint retrospective*: what to start, stop and continue.
   - *Client call*: goals, deliverables, terms and concerns.
+  - *EOS Level 10 Meeting*: the full L10 agenda.
 
   To add your own, put JSON files in `%LOCALAPPDATA%\NoteTaker\templates\` (see `services/ai/notetaker_ai/templates/` for the format).
 - **Import audio.** In the Library, **Import audio…** turns an existing recording (mp3, m4a, wav, mp4, …) into a meeting with transcript, speakers and report. Formats other than WAV need ffmpeg.
 - **Change microphone mid-meeting.** Pick another mic during a recording and it keeps going. If a USB or Bluetooth mic is unplugged, NoteTaker switches to the Windows default mic within about 3 s and tells you.
 - **Cleaner audio.** Quiet microphones are brought to a steady speech level before transcription. A soft limiter handles loud peaks instead of turning the whole recording down. Whisper's voice detection uses tuned settings so silence is not turned into made-up text.
+- **Listen to unknown voices.** Each unnamed speaker gets three "Listen (5 s)" buttons, taken from their clearest moments, so you can hear who it is before typing a name.
+- **Pause / Resume AI.** The button under "AI engines" in the side menu pauses transcription and report writing to free up your computer, and resumes where it stopped. Recording keeps capturing audio while the AI is paused.
+- **Meeting language.** Under Settings → AI engines: English (default), Spanish, French or Detect automatically. The report is written in the meeting's language. Languages other than English use the multilingual Whisper model.
+- **Filter by speakers.** In the Library, pick one or more people. "Any of them" shows meetings with at least one of them; "All of them" shows meetings where they all spoke.
+- **EOS Level 10 Meeting template.** Covers Segue, Scorecard, Rock review, Headlines, To-do review, IDS, Cascading messages and Meeting rating. New to-dos appear as action items, and IDS solutions as decisions.
 - **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
 
 ## Run it on Windows (development)
@@ -90,14 +96,16 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 30 tests cover:
+The 42 tests cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
 - search and filters, exports, the WebSocket live transcript and API auth;
 - report failure handling, report JSON parsing and owner mapping;
 - templates (including custom ones), report providers, reasoning removal and retries;
-- switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database.
+- switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database;
+- voice samples, pausing and resuming AI (including mid-processing), meeting languages, the speaker filter and the EOS template;
+- falling back to the CPU when GPU libraries are missing, and processing without a Hugging Face token.
 
 ## Where data lives
 

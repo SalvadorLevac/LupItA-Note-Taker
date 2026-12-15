@@ -130,6 +130,10 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
     def rec_status():
         return svc.status()
 
+    @app.post("/ai/pause")
+    def ai_pause(body: PauseBody):
+        return svc.pause_ai(body.paused)
+
     @app.post("/recording")
     def rec_start(body: StartBody):
         try:
@@ -169,8 +173,8 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
 
     # --- meetings ---------------------------------------------------------------
     @app.get("/meetings")
-    def meetings(q: str = "", filter: str = "all"):
-        rows = svc.db.list_meetings(q, filter)
+    def meetings(q: str = "", filter: str = "all", people: str = "", match: Literal["any", "all"] = "any"):
+        rows = svc.db.list_meetings(q, filter, people.split(",") if people else None, match)
         for r in rows:
             r["progress"] = svc.progress.get(r["id"])
         return rows

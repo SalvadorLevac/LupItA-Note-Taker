@@ -194,16 +194,31 @@ def _ask(engine, user: str) -> dict:
     raise EngineError(f"The report model failed twice: {last}")
 
 
-def generate_report(engine, segments: list[dict], names: dict[str, str], template: dict | None = None) -> dict:
+LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "fr": "French", "de": "German", "it": "Italian",
+                  "pt": "Portuguese", "nl": "Dutch", "zh": "Chinese", "ja": "Japanese", "ko": "Korean"}
+
+
+def language_rule(language: str | None) -> str:
+    if not language or language == "en":
+        return ""
+    name = LANGUAGE_NAMES.get(language, "the same language as the transcript")
+    return (f"\nWrite every text value (summary, action items, decisions, topics and sections) in {name}. "
+            "Keep the JSON keys and section titles exactly as given.")
+
+
+def generate_report(engine, segments: list[dict], names: dict[str, str], template: dict | None = None,
+                    language: str | None = None, checkpoint=None) -> dict:
     lines = transcript_lines(segments, names)
     if not lines:
         return {"summary": "No speech was detected in this recording.", "action_items": [], "decisions": [],
                 "topics": [], "sections": []}
     speakers = ", ".join(sorted(set(names.values())))
-    hint = schema_hint(template)
+    hint = schema_hint(template) + language_rule(language)
     chunks = chunk_lines(lines)
     partials = []
     for i, chunk in enumerate(chunks):
+        if checkpoint:
+            checkpoint()  # pause point between requests
         part = f" (part {i + 1} of {len(chunks)})" if len(chunks) > 1 else ""
         user = f"Speakers: {speakers}\n\n{hint}\n\nTranscript{part}:\n<transcript>\n{chunk}\n</transcript>"
         partials.append(_ask(engine, user))

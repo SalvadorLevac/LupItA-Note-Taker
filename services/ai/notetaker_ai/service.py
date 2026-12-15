@@ -46,6 +46,9 @@ class Service:
         self._subs: list[Publisher] = []
         self._lock = threading.RLock()
         self._jobs: queue.Queue = queue.Queue()
+        self._ai_running = threading.Event()  # cleared while the user has paused the AI
+        self._ai_running.set()
+        self._current_job: str | None = None
         threading.Thread(target=self._worker, daemon=True).start()
         self._recover()
 
@@ -64,6 +67,34 @@ class Service:
                 fn(event)
             except Exception:
                 log.exception("subscriber failed")
+
+    # --- pause / resume AI ---------------------------------------------------------
+    @property
+    def ai_paused(self) -> bool:
+        return not self._ai_running.is_set()
+
+    def pause_ai(self, paused: bool) -> dict:
+        """Pause or resume all AI work. Running work stops at the next safe point (between transcript
+        segments, processing steps or report requests); recording keeps capturing audio."""
+        if paused:
+            self._ai_running.clear()
+        else:
+            self._ai_running.set()
+        self.publish({"type": "ai_paused", "paused": paused})
+        return {"ai_paused": self.ai_paused}
+
+    def checkpoint(self) -> None:
+        if self._ai_running.is_set():
+            return
+        mid = self._current_job
+        previous = self.progress.get(mid) if mid else None
+        if mid:
+            self.progress[mid] = "Paused"
+            self.publish({"type": "progress", "meeting_id": mid, "stage": "Paused"})
+        self._ai_running.wait()
+        if mid and previous is not None:
+            self.progress[mid] = previous
+            self.publish({"type": "progress", "meeting_id": mid, "stage": previous})
 
     # --- devices ----------------------------------------------------------------
     def devices(self) -> dict:
@@ -119,7 +150,7 @@ class Service:
                     self.publish({"type": "live_segment", "meeting_id": mid, **row, "track": seg["track"]})
 
                 try:
-                    live = LiveTranscriber(self.engines.stt(live=True), emit)
+                    live = LiveTranscriber(self.engines.stt(live=True), emit, is_paused=lambda: self.ai_paused)
                     rec.listeners.append(live.on_audio)
                 except Exception as e:
                     log.warning("live transcription disabled: %s", e)
@@ -136,8 +167,9 @@ class Service:
     def status(self) -> dict:
         s = self.session
         if not s:
-            return {"recording": False, "test_level": round(self.tester.level, 3) if self.tester else None}
-        return {"recording": True, "meeting_id": s.meeting["id"], "title": s.meeting["title"], "mode": s.recorder.mode,
+            return {"recording": False, "test_level": round(self.tester.level, 3) if self.tester else None,
+                    "ai_paused": self.ai_paused}
+        return {"recording": True, "ai_paused": self.ai_paused, "meeting_id": s.meeting["id"], "title": s.meeting["title"], "mode": s.recorder.mode,
                 "paused": s.recorder.paused, "elapsed_ms": s.recorder.elapsed_ms, "levels": s.recorder.levels(),
                 "live_transcription": s.live is not None, "warnings": s.recorder.warnings,
                 "device_id": s.recorder.mic_id}
@@ -245,16 +277,19 @@ class Service:
     def _worker(self) -> None:
         while True:
             mid = self._jobs.get()
+            self._current_job = mid
+            self.checkpoint()  # do not start new work while paused
 
             def progress(stage: str, mid=mid) -> None:
                 self.progress[mid] = stage
                 self.publish({"type": "progress", "meeting_id": mid, "stage": stage})
 
             try:
-                process_meeting(self.db, self.engines, mid, progress, self.templates_dir)
+                process_meeting(self.db, self.engines, mid, progress, self.templates_dir, self.checkpoint)
             except Exception as e:
                 log.warning("meeting %s failed: %s", mid, e)
             finally:
+                self._current_job = None
                 self.progress.pop(mid, None)
                 m = self.db.meeting(mid)
                 self.publish({"type": "meeting_updated", "meeting_id": mid, "status": m["status"] if m else "deleted"})
@@ -297,6 +332,7 @@ class Service:
         shutil.rmtree(self.root / "meetings" / mid, ignore_errors=True)
 
     def shutdown(self) -> None:
+        self._ai_running.set()  # release anything waiting on a pause
         self.stop_test()
         if self.session:
             try:

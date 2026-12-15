@@ -16,6 +16,8 @@ function SectionBody({ text }: { text: string }) {
 
 type Tab = "summary" | "actions" | "decisions" | "topics";
 
+const LANG_NAMES: Record<string, string> = { en: "English", es: "Spanish", fr: "French", de: "German", it: "Italian", pt: "Portuguese" };
+
 async function openExternal(url: string) {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
   if (w.__TAURI_INTERNALS__) {
@@ -38,6 +40,8 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
   const [speed, setSpeed] = useState(1);
   const audio = useRef<HTMLAudioElement>(null);
   const [rerunTemplate, setRerunTemplate] = useState<string | null>(null);
+  const sampleTimer = useRef<number | null>(null);
+  const [sampling, setSampling] = useState<string | null>(null); // "<speakerId>:<ms>" while a sample plays
   const templates = useTemplates();
 
   const load = useCallback(() => api.meeting(id).then(setD).catch((e) => setErr(e.message)), [id]);
@@ -58,7 +62,35 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
 
   const m = d.meeting;
   const total = dur || m.duration_ms / 1000 || 1;
+  /** Play 5 seconds from a moment where an unknown speaker talks, so the user can recognize the voice. */
+  const playSample = (speakerId: string, ms: number) => {
+    const a = audio.current;
+    if (!a) return;
+    if (sampleTimer.current) window.clearTimeout(sampleTimer.current);
+    a.currentTime = ms / 1000;
+    setPos(ms / 1000);
+    setSampling(`${speakerId}:${ms}`);
+    a.play().catch(() => setSampling(null));
+    sampleTimer.current = window.setTimeout(() => {
+      a.pause();
+      setSampling(null);
+      sampleTimer.current = null;
+    }, 5000);
+  };
+
+  const stopSample = () => {
+    if (sampleTimer.current) window.clearTimeout(sampleTimer.current);
+    sampleTimer.current = null;
+    audio.current?.pause();
+    setSampling(null);
+  };
+
   const seek = (ms: number | null) => {
+    if (sampleTimer.current) {
+      window.clearTimeout(sampleTimer.current);
+      sampleTimer.current = null;
+      setSampling(null);
+    }
     if (ms == null || !audio.current) return;
     audio.current.currentTime = ms / 1000;
     setPos(ms / 1000);
@@ -86,7 +118,8 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
           <span className="muted">
             {new Date(m.started_at * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
             {" · "}{m.source === "imported" ? "Imported recording" : `${m.type === "in_person" ? "In-person" : "Online"} meeting`}
-            {" · "}{templates.find((t) => t.id === (m.template ?? "standard_meeting"))?.name ?? "Standard meeting"} · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
+            {" · "}{templates.find((t) => t.id === (m.template ?? "standard_meeting"))?.name ?? "Standard meeting"}
+            {m.language && m.language !== "en" ? ` · ${LANG_NAMES[m.language] ?? m.language.toUpperCase()}` : ""} · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
           </span>
         </div>
         <div className="row" style={{ position: "relative" }}>
@@ -114,7 +147,13 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
       </header>
 
       {toast && <div className="banner" role="status" onClick={() => setToast(null)}>{toast}</div>}
-      {processing && <div className="banner">{d.progress ?? "Queued"}… The refined transcript, speakers and report will appear here when ready.</div>}
+      {processing && d.progress === "Paused" && (
+        <div className="banner row between">
+          <span>AI is paused. This meeting will continue processing when you resume.</span>
+          <button className="btn small" onClick={() => api.pauseAI(false).then(load)}>▶ Resume AI</button>
+        </div>
+      )}
+      {processing && d.progress !== "Paused" && <div className="banner">{d.progress ?? "Queued"}… The refined transcript, speakers and report will appear here when ready.</div>}
       {m.error && <div className="banner warn">{m.error}</div>}
 
       {d.has_audio && (
@@ -237,6 +276,21 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                   <input type="checkbox" checked={!!s.remember} disabled={!s.has_voice}
                     onChange={(e) => api.updateSpeaker(s.id, { remember: e.target.checked }).then(load)} />Remember voice
                 </label>
+                {!s.name && d.has_audio && s.samples_ms?.length > 0 && (
+                  <div className="row small" style={{ flex: "1 1 100%", gap: 6, paddingLeft: 22 }}>
+                    <span className="muted">Listen (5 s):</span>
+                    {s.samples_ms.map((ms) => {
+                      const on = sampling === `${s.id}:${ms}`;
+                      return (
+                        <button key={ms} className="btn small" aria-label={`Play 5 seconds of ${s.label} from ${fmt(ms)}`}
+                          style={on ? { background: "#E6F4F1", borderColor: "#0F766E", color: "#0B5A54" } : undefined}
+                          onClick={() => (on ? stopSample() : playSample(s.id, ms))}>
+                          {on ? "♪" : "▶"} {fmt(ms)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ))}
           </section>

@@ -107,7 +107,15 @@ def load_tracks(db: DB, meeting_id: str) -> dict[str, np.ndarray]:
 
 
 def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambda s: None,
-                    templates_dir: Path | None = None) -> None:
+                    templates_dir: Path | None = None, checkpoint: Callable[[], None] | None = None) -> None:
+    """checkpoint() is called at safe points and blocks while the user has paused the AI."""
+    raw_progress = progress
+
+    def progress(stage: str) -> None:  # noqa: F811 - wraps the caller's callback with a pause point
+        if checkpoint:
+            checkpoint()
+        raw_progress(stage)
+
     meeting = db.meeting(meeting_id)
     if not meeting:
         raise ValueError("meeting not found")
@@ -120,7 +128,11 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         duration_ms = int(len(audio) / SR * 1000)
 
         progress("Transcribing")
-        transcript = engines.stt().transcribe(audio)
+        stt = engines.stt()
+        if hasattr(stt, "checkpoint"):
+            stt.checkpoint = checkpoint
+        transcript = stt.transcribe(audio)
+        language = transcript.language or getattr(engines, "language", lambda: "en")()
         words = transcript.words
 
         progress("Separating speakers")
@@ -177,7 +189,7 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
             if template is None:
                 warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
                 template = get_template(None, templates_dir)
-            report = generate_report(rep, segments, names, template)
+            report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint)
         except EngineError as e:
             warnings.append(f"Report not generated: {e}")
         except Exception as e:  # bad JSON etc.
@@ -185,7 +197,7 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
             warnings.append(f"Report not generated: {e}")
 
         db.replace_results(meeting_id, speakers, segments, report, engine_name, model)
-        db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"],
+        db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"], language=language,
                           error="\n".join(warnings) or None)
         progress("Done")
     except EngineError as e:

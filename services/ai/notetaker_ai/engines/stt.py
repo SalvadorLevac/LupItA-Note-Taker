@@ -76,6 +76,16 @@ def vad_parameters() -> dict:
     return params
 
 
+LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "auto": "Detect automatically"}
+
+
+def whisper_model_for(model: str, language: str) -> str:
+    """'.en' models only understand English; other languages need the multilingual version."""
+    if language != "en" and model.endswith(".en"):
+        return model[: -len(".en")]
+    return model
+
+
 class LocalWhisperSTT:
     """faster-whisper (CTranslate2). Models download once from Hugging Face on first use."""
 
@@ -83,9 +93,11 @@ class LocalWhisperSTT:
     _cache: dict[tuple[str, str], object] = {}
     _cache_lock = threading.Lock()
 
-    def __init__(self, model: str = "small.en", device: str = "auto"):
-        self.model_name = model
+    def __init__(self, model: str = "small.en", device: str = "auto", language: str = "en"):
+        self.language = language if language in LANGUAGES else "en"
+        self.model_name = whisper_model_for(model, self.language)
         self.device = device
+        self.checkpoint = None  # optional callable; blocks while the AI is paused
 
     def _model(self):
         try:
@@ -118,20 +130,24 @@ class LocalWhisperSTT:
 
     def _transcribe(self, audio: np.ndarray, live: bool) -> Transcript:
         model = self._model()
-        segments, _info = model.transcribe(
-            audio.astype(np.float32), language="en", word_timestamps=True,
+        segments, info = model.transcribe(
+            audio.astype(np.float32), language=None if self.language == "auto" else self.language,
+            word_timestamps=True,
             vad_filter=True, vad_parameters=vad_parameters(), beam_size=1 if live else 5,
             condition_on_previous_text=not live,
         )
         words: list[Word] = []
         texts: list[str] = []
         for seg in segments:  # segments is lazy: CUDA errors surface here, inside the try above
+            if self.checkpoint:
+                self.checkpoint()  # pause point between segments
             texts.append(seg.text.strip())
             if seg.words:
                 words += [Word(w.start, w.end, w.word.strip()) for w in seg.words if w.word.strip()]
             elif seg.text.strip():
                 words.append(Word(seg.start, seg.end, seg.text.strip()))
-        return Transcript(words=words, text=" ".join(texts))
+        detected = getattr(info, "language", None) or (self.language if self.language != "auto" else "en")
+        return Transcript(words=words, text=" ".join(texts), language=detected)
 
 
 def wav_bytes(audio: np.ndarray) -> bytes:
@@ -150,16 +166,21 @@ class DeepgramSTT:
     name = "cloud-deepgram"
     url = "https://api.deepgram.com/v1/listen"
 
-    def __init__(self, api_key: str | None, model: str = "nova-3", diarize: bool = False):
+    def __init__(self, api_key: str | None, model: str = "nova-3", diarize: bool = False, language: str = "en"):
         if not api_key:
             raise EngineError("Cloud transcription needs a Deepgram API key (Settings → AI engines).")
         self.api_key = api_key
         self.model = model
         self.diarize = diarize
+        self.language = language if language in LANGUAGES else "en"
 
     def transcribe(self, audio: np.ndarray, *, live: bool = False) -> Transcript:
-        params = {"model": self.model, "language": "en", "smart_format": "true", "punctuate": "true",
+        params = {"model": self.model, "smart_format": "true", "punctuate": "true",
                   "diarize": "true" if (self.diarize and not live) else "false"}
+        if self.language == "auto":
+            params["detect_language"] = "true"
+        else:
+            params["language"] = self.language
         try:
             r = httpx.post(self.url, params=params, content=wav_bytes(audio), timeout=600,
                            headers={"Authorization": f"Token {self.api_key}", "Content-Type": "audio/wav"})
@@ -172,10 +193,12 @@ class DeepgramSTT:
 
 
 def parse_deepgram(data: dict) -> Transcript:
-    alt = data["results"]["channels"][0]["alternatives"][0]
+    channel = data["results"]["channels"][0]
+    alt = channel["alternatives"][0]
     words = [
         Word(float(w["start"]), float(w["end"]), w.get("punctuated_word") or w["word"],
              None if w.get("speaker") is None else f"dg{w['speaker']}")
         for w in alt.get("words", [])
     ]
-    return Transcript(words=words, text=alt.get("transcript", ""))
+    lang = (channel.get("detected_language") or alt.get("languages", ["en"])[0] or "en").split("-")[0]
+    return Transcript(words=words, text=alt.get("transcript", ""), language=lang)

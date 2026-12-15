@@ -86,6 +86,7 @@ MIGRATIONS = [
     ("meetings", "template", "TEXT"),
     ("meetings", "source", "TEXT NOT NULL DEFAULT 'recorded'"),   # recorded | imported
     ("summaries", "sections_json", "TEXT"),
+    ("meetings", "language", "TEXT"),
 ]
 
 
@@ -164,7 +165,8 @@ class DB:
             c.execute("DELETE FROM segments_fts WHERE meeting_id=?", (mid,))
             c.execute("DELETE FROM meetings WHERE id=?", (mid,))
 
-    def list_meetings(self, query: str = "", filt: str = "all") -> list[dict]:
+    def list_meetings(self, query: str = "", filt: str = "all", people: list[str] | None = None,
+                      match: str = "any") -> list[dict]:
         sql = """
         SELECT m.*,
           (SELECT COUNT(*) FROM action_items a WHERE a.meeting_id=m.id AND a.status='open') AS open_actions,
@@ -179,6 +181,16 @@ class DB:
                        OR m.id IN (SELECT s.meeting_id FROM speakers s JOIN people p ON p.id=s.person_id WHERE p.display_name LIKE ?))"""
             safe = " ".join(f'"{w}"' for w in query.replace('"', " ").split())
             args += [f"%{query}%", safe or '""', f"%{query}%"]
+        people = [p for p in (people or []) if p]
+        if people:
+            ph = ",".join("?" * len(people))
+            if match == "all":  # meetings where every selected person spoke
+                sql += f""" AND (SELECT COUNT(DISTINCT s.person_id) FROM speakers s
+                               WHERE s.meeting_id=m.id AND s.person_id IN ({ph})) = ?"""
+                args += [*people, len(set(people))]
+            else:  # meetings where any selected person spoke
+                sql += f" AND m.id IN (SELECT s.meeting_id FROM speakers s WHERE s.person_id IN ({ph}))"
+                args += people
         if filt == "in_person":
             sql += " AND m.type='in_person'"
         elif filt == "online":
@@ -274,6 +286,8 @@ class DB:
                          " WHERE meeting_id=? AND is_live=0 ORDER BY start_ms", (mid,))
         segments = refined or self.q("SELECT id,speaker_id,live_label,start_ms,end_ms,text,is_live FROM segments"
                                      " WHERE meeting_id=? ORDER BY start_ms", (mid,))
+        for sp in speakers:
+            sp["samples_ms"] = voice_samples(refined, sp["id"])
         summary = self.one("SELECT text, engine, model, sections_json FROM summaries WHERE meeting_id=?"
                            " ORDER BY created_at DESC", (mid,))
         if summary:
@@ -346,6 +360,23 @@ class DB:
             cols = ", ".join(f"{k}=?" for k in fields)
             self.run(f"UPDATE action_items SET {cols}, updated_at=? WHERE id=?", (*fields.values(), now(), aid))
         return self.one("SELECT * FROM action_items WHERE id=?", (aid,))
+
+
+def voice_samples(segments: list[dict], speaker_id: str, n: int = 3, min_gap_ms: int = 20_000) -> list[int]:
+    """Start times (ms) of up to n moments where this speaker talks, for 5-second listening samples.
+    Prefers the longest stretches (clearer voice) and spreads them across the meeting."""
+    own = [s for s in segments if s["speaker_id"] == speaker_id]
+    own.sort(key=lambda s: s["end_ms"] - s["start_ms"], reverse=True)
+    picked: list[int] = []
+    for gap in (min_gap_ms, 5_000, 0):  # relax spacing if the speaker talks only briefly
+        for s in own:
+            if len(picked) >= n:
+                break
+            if s["start_ms"] not in picked and all(abs(s["start_ms"] - p) >= gap for p in picked):
+                picked.append(s["start_ms"])
+        if len(picked) >= n:
+            break
+    return sorted(picked)
 
 
 def dumps(obj: Any) -> str:

@@ -125,8 +125,8 @@ class DeepgramDiarizer:
 
     name = "cloud-deepgram"
 
-    def __init__(self, api_key: str | None, model: str = "nova-3"):
-        self.stt = DeepgramSTT(api_key, model, diarize=True)
+    def __init__(self, api_key: str | None, model: str = "nova-3", language: str = "en"):
+        self.stt = DeepgramSTT(api_key, model, diarize=True, language=language)
 
     def diarize(self, audio: np.ndarray, *, num_speakers: int | None = None) -> Diarization:
         words = self.stt.transcribe(audio).words

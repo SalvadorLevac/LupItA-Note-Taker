@@ -153,3 +153,14 @@ def test_diarizer_failure_never_fails_the_meeting(tmp_path):
         assert "Hugging Face token" in str(e)
     else:
         raise AssertionError("expected a clear message when no token is set")
+
+
+def test_voice_samples_prefer_long_spread_out_moments():
+    from notetaker_ai.db import voice_samples
+
+    segs = [{"speaker_id": "A", "start_ms": t, "end_ms": t + d} for t, d in
+            [(0, 9000), (5000, 8000), (60_000, 7000), (120_000, 6000), (200_000, 1000)]]
+    segs.append({"speaker_id": "B", "start_ms": 10_000, "end_ms": 30_000})
+    assert voice_samples(segs, "A") == [0, 60_000, 120_000]  # 5000 is too close to 0
+    assert voice_samples(segs, "B") == [10_000]               # only one stretch available
+    assert voice_samples(segs, "C") == []

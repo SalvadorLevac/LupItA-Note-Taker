@@ -18,6 +18,7 @@ export interface Meeting {
   progress?: string | null;
   template?: string | null;
   source?: "recorded" | "imported";
+  language?: string | null;
 }
 
 export interface Template {
@@ -38,6 +39,7 @@ export interface Speaker {
   remember: number;
   color_index: number;
   has_voice: number;
+  samples_ms: number[];
 }
 
 export interface Segment {
@@ -92,6 +94,7 @@ export interface RecordingStatus {
   warnings?: string[];
   device_id?: string | null;
   test_level?: number | null;
+  ai_paused?: boolean;
 }
 
 export interface Settings {
@@ -108,6 +111,7 @@ export interface Settings {
   cloud: Record<string, string>;
   voices: { match_threshold: number };
   report: { default_template: string };
+  transcription: { language: "en" | "es" | "fr" | "auto" };
   secrets_set: Record<string, boolean>;
 }
 
@@ -115,7 +119,8 @@ export type LiveEvent =
   | ({ type: "status" } & RecordingStatus)
   | { type: "live_segment"; meeting_id: string; id: string; start_ms: number; end_ms: number; text: string; live_label: string }
   | { type: "progress"; meeting_id: string; stage: string }
-  | { type: "meeting_updated"; meeting_id: string; status: string };
+  | { type: "meeting_updated"; meeting_id: string; status: string }
+  | { type: "ai_paused"; paused: boolean };
 
 let base = "";
 let token = "";
@@ -184,8 +189,10 @@ export const api = {
   pause: (paused: boolean) => call<RecordingStatus>("POST", "/recording/pause", { paused }),
   bookmark: (note: string) => call<{ at_ms: number; note: string }>("POST", "/recording/bookmarks", { note }),
   stop: () => call<Meeting>("POST", "/recording/stop"),
-  meetings: (q: string, filter: string) =>
-    call<Meeting[]>("GET", `/meetings?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}`),
+  meetings: (q: string, filter: string, people: string[] = [], match: "any" | "all" = "any") =>
+    call<Meeting[]>("GET", `/meetings?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}` +
+      `&people=${encodeURIComponent(people.join(","))}&match=${match}`),
+  pauseAI: (paused: boolean) => call<{ ai_paused: boolean }>("POST", "/ai/pause", { paused }),
   meeting: (id: string) => call<MeetingDetail>("GET", `/meetings/${id}`),
   renameMeeting: (id: string, title: string) => call<MeetingDetail>("PATCH", `/meetings/${id}`, { title }),
   deleteMeeting: (id: string) => call("DELETE", `/meetings/${id}`),

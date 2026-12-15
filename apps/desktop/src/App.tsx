@@ -37,6 +37,7 @@ export default function App() {
 
   useLive((e) => {
     if (e.type === "status") setStatus(e);
+    if (e.type === "ai_paused") setStatus((s) => ({ ...s, ai_paused: e.paused }));
   });
 
   if (error) return <div className="main"><div className="banner warn">{error}</div></div>;
@@ -67,6 +68,14 @@ export default function App() {
           <div>Transcription · {label(engines.stt, "Whisper")}</div>
           <div>Speakers · {label(engines.diarization, "pyannote")}</div>
           <div>Report · {label(engines.report, "Ollama")}</div>
+          <button className="btn small" style={{ marginTop: 10, width: "100%", minHeight: 36,
+            background: status.ai_paused ? "#FCD34D" : "#262A2F", color: status.ai_paused ? "#1A1D21" : "#E8E8E4",
+            borderColor: status.ai_paused ? "#FCD34D" : "#3A3F45" }}
+            aria-pressed={!!status.ai_paused}
+            title={status.ai_paused ? "Continue transcription and reports" : "Pause transcription and reports to free up your computer; recording continues"}
+            onClick={() => api.pauseAI(!status.ai_paused).then((r) => setStatus((s) => ({ ...s, ai_paused: r.ai_paused })))}>
+            {status.ai_paused ? "▶ Resume AI" : "❚❚ Pause AI"}
+          </button>
         </div>
       </nav>
       <main className="main">

@@ -162,6 +162,20 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
         <h2 id="ai-h" style={{ fontSize: 17 }}>AI engines</h2>
         {engine("stt", "Transcription", `Local · Whisper (${settings.local.refine_model})`, "Cloud · Deepgram",
           "Local keeps audio on this PC. The live preview always runs locally.")}
+        <div className="row" style={{ padding: "10px 0", borderTop: "1px solid #f0f0ec" }}>
+          <b style={{ flex: "1 1 220px" }}>Meeting language</b>
+          <select aria-label="Meeting language" value={settings.transcription?.language ?? "en"}
+            onChange={(ev) => save({ transcription: { language: ev.target.value } })}>
+            <option value="en">English (default)</option>
+            <option value="es">Spanish</option>
+            <option value="fr">French</option>
+            <option value="auto">Detect automatically</option>
+          </select>
+          <span className="small muted" style={{ flex: "1 1 100%" }}>
+            The language people speak in your meetings. The report is written in the same language.
+            {(settings.transcription?.language ?? "en") !== "en" && " Non-English uses the multilingual speech model, which downloads once (about 0.5 GB)."}
+          </span>
+        </div>
         {engine("diarization", "Speaker recognition", "Local · pyannote", "Cloud · Deepgram",
           "Voice profiles are always stored on this PC.")}
         {engine("report", "Report (summary, actions, decisions, topics)", `Local · Ollama (${settings.local.ollama_model})`,

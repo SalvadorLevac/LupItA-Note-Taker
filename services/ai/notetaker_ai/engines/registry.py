@@ -16,12 +16,16 @@ class Engines:
     def _local(self, key: str):
         return self.s.get("local", key)
 
+    def language(self) -> str:
+        return self.s.get("transcription", "language") or "en"
+
     def stt(self, live: bool = False):
         if self.s.get("engines", "stt") == "cloud" and not live:
-            return DeepgramSTT(self.s.secret("deepgram_api_key"), self.s.get("cloud", "deepgram_model"))
+            return DeepgramSTT(self.s.secret("deepgram_api_key"), self.s.get("cloud", "deepgram_model"),
+                               language=self.language())
         # the live pass always runs locally: it is a rough preview and needs low latency without per-minute cost
         model = self._local("live_model") if live else self._local("refine_model")
-        return LocalWhisperSTT(model, self._local("device"))
+        return LocalWhisperSTT(model, self._local("device"), self.language())
 
     def live_available(self) -> bool:
         try:
@@ -33,7 +37,8 @@ class Engines:
 
     def diarizer(self):
         if self.s.get("engines", "diarization") == "cloud":
-            return DeepgramDiarizer(self.s.secret("deepgram_api_key"), self.s.get("cloud", "deepgram_model"))
+            return DeepgramDiarizer(self.s.secret("deepgram_api_key"), self.s.get("cloud", "deepgram_model"),
+                                    self.language())
         return PyannoteDiarizer(self._local("diarization_model"), self.s.secret("huggingface_token"), self._local("device"))
 
     def embedder(self) -> VoiceEmbedder | None:

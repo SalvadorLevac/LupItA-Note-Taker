@@ -61,6 +61,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "report": {
         "default_template": "standard_meeting",
     },
+    "transcription": {
+        "language": "en",                 # en | es | fr | auto (detect per meeting)
+    },
     "voices": {
         "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice
     },

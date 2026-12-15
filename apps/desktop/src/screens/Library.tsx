@@ -26,6 +26,9 @@ export default function Library({ go }: { go: (r: Route) => void }) {
   const [rows, setRows] = useState<Meeting[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [importTemplate, setImportTemplate] = useState("standard_meeting");
+  const [people, setPeople] = useState<{ id: string; display_name: string; meetings: number }[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [match, setMatch] = useState<"any" | "all">("any");
   const [importing, setImporting] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -43,8 +46,12 @@ export default function Library({ go }: { go: (r: Route) => void }) {
   };
 
   const load = useCallback(() => {
-    api.meetings(q, filter).then(setRows).catch((e) => setErr(e.message));
-  }, [q, filter]);
+    api.meetings(q, filter, selected, match).then(setRows).catch((e) => setErr(e.message));
+    api.voices().then((v) => setPeople(v.filter((p) => p.meetings > 0))).catch(() => {});
+  }, [q, filter, selected, match]);
+
+  const togglePerson = (id: string) =>
+    setSelected((sel) => (sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]));
 
   useEffect(() => {
     const t = setTimeout(load, 200); // debounce typing
@@ -74,6 +81,24 @@ export default function Library({ go }: { go: (r: Route) => void }) {
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
         </div>
       </div>
+      {people.length > 0 && (
+        <div className="row" role="group" aria-label="Filter by speakers">
+          <span className="small muted" style={{ fontWeight: 600 }}>Speakers:</span>
+          {people.map((p) => (
+            <button key={p.id} className={`chip ${selected.includes(p.id) ? "on" : ""}`} aria-pressed={selected.includes(p.id)}
+              onClick={() => togglePerson(p.id)}>{p.display_name}</button>
+          ))}
+          {selected.length > 1 && (
+            <div className="seg" role="group" aria-label="Match">
+              <button className={match === "any" ? "on" : ""} aria-pressed={match === "any"} onClick={() => setMatch("any")}
+                title="Meetings with at least one of the selected people">Any of them</button>
+              <button className={match === "all" ? "on" : ""} aria-pressed={match === "all"} onClick={() => setMatch("all")}
+                title="Meetings where all selected people spoke">All of them</button>
+            </div>
+          )}
+          {selected.length > 0 && <button className="btn small" onClick={() => setSelected([])}>Clear</button>}
+        </div>
+      )}
       {importing && <div className="banner">{importing}</div>}
       <div className="row">
         {FILTERS.map(([id, label]) => (
@@ -104,7 +129,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           </tbody>
         </table>
         {rows && rows.length === 0 && (
-          <div className="empty">{q || filter !== "all" ? "No meetings match your search." : "No meetings yet. Start a new recording."}</div>
+          <div className="empty">{q || filter !== "all" || selected.length ? "No meetings match your search." : "No meetings yet. Start a new recording."}</div>
         )}
       </div>
     </>
