@@ -29,17 +29,17 @@ only, no prose."""
 
 BASE_SCHEMA = """Return exactly this JSON shape:
 {
-  "summary": "Two short paragraphs. First: the main subjects and what came out of them. Second: what is still open and what happens next. Put the 3 to 6 most important facts in **bold** (Markdown).",
+  "summary": "Two short paragraphs separated by a blank line (\\n\\n), 60 to 120 words in total. Paragraph 1: the most important outcomes. Paragraph 2: what is still open and what happens next. Start with an outcome, never with 'The meeting'. Highlight 3 to 6 key facts by wrapping only those words in double asterisks, for example: The e-shop partnership has ended, leaving **no online catalog from January**.",
   "action_items": [
     {"text": "verb-first task with its object and purpose, 8 to 20 words, e.g. 'Contact Manny to confirm the scope of the MSA opportunity'",
      "owner": "exact speaker name from the transcript who committed to it or was asked to do it, or null",
      "due": "due date or timeframe as said in the meeting, or null", "timestamp": "mm:ss where it was said"}
   ],
-  "decisions": [{"text": "the decision in one sentence; **bold** its core", "status": "decided or pending", "timestamp": "mm:ss"}],
+  "decisions": [{"text": "the decision in one sentence, with its core wrapped in double asterisks, e.g. The **meeting on the 28th is cancelled**", "status": "decided or pending", "timestamp": "mm:ss"}],
   "topics": [
     {"name": "3 to 5 word title", "start": "mm:ss", "end": "mm:ss",
-     "summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open); **bold** the key fact",
-     "points": [{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and whether it was decided, proposed or left open; **bold** the key fact", "timestamp": "mm:ss"}]}
+     "summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open), with the key fact wrapped in double asterisks",
+     "points": [{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and whether it was decided, proposed or left open, with the key fact wrapped in double asterisks", "timestamp": "mm:ss"}]}
   ]SECTIONS_FIELD
 }
 Rules:
@@ -48,6 +48,7 @@ Rules:
 - Decisions: agreements actually reached, including schedule changes and cancellations, with status "decided". A question explicitly left for a later decision gets status "pending" and says what it depends on. Proposals and ideas are not decisions.
 - Topics: 3 to 8 topics in meeting order, each with a summary and 2 to 5 points. Topics may be revisited; use the time of each point. Note contradictions (for example a date said two different ways).
 - Plain business English. No filler such as "the team discussed". Speaker names must be copied exactly.
+- Double asterisks only go around existing words of a sentence. Never write labels such as "Bold", "Key point" or "Highlights".
 - Use empty lists when there is nothing to report."""
 
 SECTIONS_RULES = """
@@ -140,6 +141,60 @@ def extract_json(text: str) -> dict:
         return json.loads(m.group(0))
 
 
+LABEL_MARKUP = re.compile(r"\*\*\s*(?:bold|key\s*(?:facts?|points?)|highlights?|important)\s*:?\s*\*\*\s*:?\s*", re.I)
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+
+
+def clean_text(text: str) -> str:
+    """Repair markup that small models produce: '**Bold** topics included…' (the model wrote the word
+    instead of highlighting facts), empty or unbalanced asterisks, doubled spaces."""
+    if not text:
+        return text
+    while (m := LABEL_MARKUP.search(text)):
+        before, rest = text[:m.start()], text[m.end():]
+        if rest and (not before.strip() or before.rstrip().endswith((".", "!", "?", ":"))):
+            rest = rest[:1].upper() + rest[1:]  # the label started a sentence: capitalise what follows
+        text = before + rest
+    text = re.sub(r"\*\*\s*\*\*", "", text)
+    if text.count("**") % 2:
+        text = text.replace("**", "")
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
+def split_paragraphs(text: str, max_words: int = 90) -> str:
+    """A summary that came back as one long block is split into two paragraphs at a sentence boundary."""
+    if "\n\n" in text or len(text.split()) <= max_words:
+        return text
+    sentences = SENTENCE_SPLIT.split(text)
+    if len(sentences) < 4:
+        return text
+    half = len(text) / 2
+    acc, cut = 0, 1
+    for k, sent in enumerate(sentences[:-1], 1):
+        acc += len(sent) + 1
+        cut = k
+        if acc >= half:
+            break
+    return " ".join(sentences[:cut]) + "\n\n" + " ".join(sentences[cut:])
+
+
+def clean_report(report: dict) -> dict:
+    """Applied to new reports and, when shown or exported, to reports saved before this clean-up existed."""
+    if report.get("summary"):
+        report["summary"] = split_paragraphs(clean_text(report["summary"]))
+    for a in report.get("action_items", []):
+        a["text"] = clean_text(a["text"])
+    for d in report.get("decisions", []):
+        d["text"] = clean_text(d["text"])
+    for t in report.get("topics", []):
+        t["summary"] = clean_text(t.get("summary") or "")
+        for p in t.get("points") or []:
+            p["text"] = clean_text(p["text"])
+    for sec in report.get("sections", []):
+        sec["content"] = clean_text(sec["content"])
+    return report
+
+
 def normalize(raw: dict, names: dict[str, str], template: dict | None = None) -> dict:
     """Map the model's JSON to our report structure; owners become speaker keys."""
     by_name = {v.strip().lower(): k for k, v in names.items()}
@@ -206,8 +261,8 @@ def normalize_sections(raw: Any, template: dict | None) -> list[dict]:
 
 
 TOPIC_DETAIL_HINT = """TOPIC DETAIL. Below is the part of the meeting about the topic "{name}". Return exactly:
-{{"summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open); **bold** the key fact",
-  "points": [{{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and status; **bold** the key fact", "timestamp": "mm:ss"}}]}}
+{{"summary": "2 to 3 sentences: what was discussed about this topic and what came out of it (decided, proposed or left open), with the key fact wrapped in double asterisks",
+  "points": [{{"text": "one or two sentences with the specifics (who, what, numbers, names, dates) and status, with the key fact wrapped in double asterisks", "timestamp": "mm:ss"}}]}}
 Give 2 to 5 points. Only use what is said in this excerpt."""
 
 TOPIC_PAD_MS = 30_000
@@ -309,7 +364,7 @@ def generate_report(engine, segments: list[dict], names: dict[str, str], templat
         merged = _ask(engine, user)
     report = normalize(merged, names, template)
     fill_topic_details(engine, report, segments, names, extra, checkpoint)
-    return report
+    return clean_report(report)
 
 
 # ----------------------------------------------------------------------------- engines

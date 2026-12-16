@@ -12,6 +12,7 @@ from notetaker_ai.engines.stt import DeepgramSTT, vocabulary_prompt
 from notetaker_ai.export import export, pdf_rich
 from notetaker_ai.pipeline import merge_fragments
 from notetaker_ai.service import Service
+from notetaker_ai.templates import get_template
 
 from fakes import FakeBackend, FakeEngines, FakeReport
 from test_service import H, TOKEN, wait_ready
@@ -44,7 +45,7 @@ def test_short_complete_replies_keep_their_speaker():
 
 def test_prompt_asks_for_rich_specific_notes():
     hint = schema_hint()
-    for must in ('"points"', '"status": "decided or pending"', "**bold**", "not action items", "Note contradictions"):
+    for must in ('"points"', '"status": "decided or pending"', "double asterisks", "not action items", "Note contradictions"):
         assert must in hint, must
 
 
@@ -142,4 +143,39 @@ def test_topic_summary_stored_shown_and_exported(tmp_path):
     doc = Document(str(export(d, "docx", tmp_path / "x")))
     texts = [p.text for p in doc.paragraphs]
     assert "The team decided to ship on Friday." in texts
+    svc.shutdown()
+
+
+def test_qwen_bold_labels_are_cleaned():
+    """Seen with qwen3:14b on Dec 16: it wrote the word '**Bold**' instead of highlighting facts."""
+    from notetaker_ai.engines.report import clean_text, split_paragraphs
+
+    assert clean_text("**Bold** topics included the MSA opportunity.") == "Topics included the MSA opportunity."
+    assert clean_text("Plans. **Bold** key points include May.") == "Plans. Key points include May."
+    assert clean_text("We agreed on **ship Friday** and **Key points:** none") == "We agreed on **ship Friday** and none"
+    assert clean_text("half **open") == "half open"                 # unbalanced asterisks removed
+    assert clean_text("keep **real facts** bold") == "keep **real facts** bold"
+    long = " ".join(f"Sentence number {i} has several words in it." for i in range(14))
+    assert split_paragraphs(long).count("\n\n") == 1
+    assert split_paragraphs("Short. Text.") == "Short. Text."
+
+
+def test_instructions_never_say_bold():
+    hint = schema_hint(get_template("daily_standup"))
+    assert "**bold**" not in hint.lower() and "double asterisks" in hint and "Never write labels" in hint
+
+
+def test_saved_reports_are_cleaned_when_shown(tmp_path):
+    svc = Service(root=tmp_path, settings=Settings(tmp_path / "s.json"), engines=FakeEngines(), backend=FakeBackend())
+    c = TestClient(create_app(svc, token=TOKEN))
+    c.post("/recording", headers=H, json={"title": "Old report"})
+    time.sleep(2.6)
+    mid = c.post("/recording/stop", headers=H).json()["id"]
+    wait_ready(c, mid)
+    # simulate a report saved before the clean-up existed
+    svc.db.run("UPDATE summaries SET text=? WHERE meeting_id=?", ("**Bold** topics included pricing.", mid))
+    d = c.get(f"/meetings/{mid}", headers=H).json()
+    assert d["summary"]["text"] == "Topics included pricing."
+    md = c.get(f"/meetings/{mid}/export", headers=H, params={"format": "md"}).text
+    assert "**Bold**" not in md and "Topics included pricing." in md
     svc.shutdown()

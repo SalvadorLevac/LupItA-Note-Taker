@@ -19,6 +19,17 @@ from . import __version__
 from .export import export as export_file
 from .service import Service
 
+
+def clean_saved_report(d: dict) -> None:
+    """Reports saved before the markup clean-up existed are repaired when shown or exported."""
+    from .engines.report import clean_report
+
+    if d.get("summary"):
+        fixed = clean_report({"summary": d["summary"]["text"], "sections": d["summary"].get("sections") or []})
+        d["summary"]["text"], d["summary"]["sections"] = fixed["summary"], fixed["sections"]
+    clean_report({"action_items": d.get("action_items", []), "decisions": d.get("decisions", []),
+                  "topics": d.get("topics", [])})
+
 log = logging.getLogger(__name__)
 
 MAX_IMPORT_BYTES = 2 * 1024 ** 3
@@ -183,6 +194,7 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
         d = svc.db.meeting_detail(mid)
         if not d:
             raise HTTPException(404, "meeting not found")
+        clean_saved_report(d)
         d["progress"] = svc.progress.get(mid)
         d["has_audio"] = svc.playback_path(mid) is not None
         return d
