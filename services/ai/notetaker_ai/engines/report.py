@@ -369,6 +369,15 @@ class OllamaReport:
         return r.json()["message"]["content"]
 
 
+    def release(self) -> None:
+        """Unload the model from memory once the whole report is written (Ollama would keep it for 5 min,
+        holding RAM and GPU memory the next meeting's speech model needs)."""
+        try:
+            httpx.post(f"{self.url}/api/generate", timeout=30, json={"model": self.model, "keep_alive": 0})
+        except httpx.HTTPError:
+            pass
+
+
 def ollama_models(url: str) -> list[dict]:
     """Models installed in the local Ollama, for the Settings dropdown."""
     try:

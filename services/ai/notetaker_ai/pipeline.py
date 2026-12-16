@@ -137,6 +137,16 @@ def match_profiles(embeddings: dict[str, np.ndarray], profiles: list[dict], mode
     return result
 
 
+def release(model) -> None:
+    """Free a model's memory (GPU or RAM) once its step is done, so only one big model is loaded at a time."""
+    fn = getattr(model, "release", None)
+    if fn:
+        try:
+            fn()
+        except Exception as e:
+            log.warning("could not release %s: %s", type(model).__name__, e)
+
+
 def load_tracks(db: DB, meeting_id: str) -> dict[str, np.ndarray]:
     """Microphone-type tracks are loudness-normalized; system audio is already mastered by the meeting app."""
     out = {}
@@ -173,19 +183,27 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         stt = engines.stt()
         if hasattr(stt, "checkpoint"):
             stt.checkpoint = checkpoint
-        transcript = stt.transcribe(audio)
+        try:
+            transcript = stt.transcribe(audio)
+        finally:
+            release(stt)  # step 1 done: free the GPU for speaker separation
         language = transcript.language or getattr(engines, "language", lambda: "en")()
         words = transcript.words
 
         progress("Separating speakers")
         turns: list[Turn]
+        diarizer = None
         try:
             num = None
-            turns = engines.diarizer().diarize(audio, num_speakers=num).turns
+            diarizer = engines.diarizer()
+            turns = diarizer.diarize(audio, num_speakers=num).turns
         except Exception as e:  # missing token, gated model, download failure: never lose the meeting
             warnings.append(str(e) if isinstance(e, EngineError) else f"Speaker recognition failed: {e}")
             log.warning("diarization unavailable, using track energy: %s", e)
             turns = TrackEnergyDiarizer(tracks).diarize(audio).turns
+        finally:
+            if diarizer is not None:
+                release(diarizer)
         if not turns and words:
             turns = [Turn(0.0, len(audio) / SR, "room")]
 
@@ -210,6 +228,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
                     break
                 if v is not None:
                     embeddings[key] = v
+        if embedder is not None:
+            release(embedder)  # speaker steps done: the report AI can use the GPU
         matches = match_profiles(embeddings, db.profiles(), embedder.version if embedder else "",
                                  engines.match_threshold()) if embeddings else {}
 
@@ -223,7 +243,7 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
                              "confidence": score, "embedding": embeddings.get(key), "color_index": i})
 
         progress("Writing the report")
-        report, engine_name, model = None, None, None
+        report, engine_name, model, rep = None, None, None, None
         try:
             rep = engines.report()
             engine_name, model = rep.name, getattr(rep, "model", None)
@@ -238,6 +258,9 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         except Exception as e:  # bad JSON etc.
             log.exception("report failed")
             warnings.append(f"Report not generated: {e}")
+        finally:
+            if rep is not None:
+                release(rep)
 
         db.replace_results(meeting_id, speakers, segments, report, engine_name, model)
         db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"], language=language,

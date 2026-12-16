@@ -21,6 +21,16 @@ def _torch_device(device: str):
     return torch.device("cpu")
 
 
+def free_torch_memory() -> None:
+    import gc
+    import sys
+
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 class PyannoteDiarizer:
     """pyannote.audio pipeline (open-source Community-1 by default). Needs a free Hugging Face token
     and accepting the model's terms on huggingface.co once."""
@@ -65,6 +75,12 @@ class PyannoteDiarizer:
                 self._cache[self.model] = p
             return self._cache[self.model]
 
+    def release(self) -> None:
+        """Unload the pipeline so the report AI can use the GPU memory."""
+        with self._lock:
+            self._cache.pop(self.model, None)
+        free_torch_memory()
+
     def diarize(self, audio: np.ndarray, *, num_speakers: int | None = None) -> Diarization:
         pipeline = self._pipeline()  # checks the token first, before loading PyTorch
         import torch
@@ -105,6 +121,11 @@ class VoiceEmbedder:
                 inf.to(_torch_device(self.device))
                 self._cache[self.model] = inf
             return self._cache[self.model]
+
+    def release(self) -> None:
+        with self._lock:
+            self._cache.pop(self.model, None)
+        free_torch_memory()
 
     def embed(self, audio: np.ndarray) -> np.ndarray | None:
         if len(audio) < SR:  # under 1 s of speech is not reliable

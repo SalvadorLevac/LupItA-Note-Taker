@@ -127,6 +127,15 @@ class LocalWhisperSTT:
                 self._cache[key] = WhisperModel(self.model_name, device=dev, compute_type=compute)
             return self._cache[key]
 
+    def release(self) -> None:
+        """Unload this model so the next step (speaker separation) has the GPU memory to itself."""
+        with self._cache_lock:
+            for key in [k for k in self._cache if k[0] == self.model_name]:
+                self._cache.pop(key, None)
+        import gc
+
+        gc.collect()
+
     def transcribe(self, audio: np.ndarray, *, live: bool = False) -> Transcript:
         try:
             return self._transcribe(audio, live)
