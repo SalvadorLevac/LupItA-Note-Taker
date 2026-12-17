@@ -5,6 +5,17 @@ import { MicIcon } from "../components/Icons";
 type Step = "pc" | "speakers" | "models" | "report" | "done";
 const STEPS: [Step, string][] = [["pc", "This PC"], ["speakers", "Speaker recognition"], ["models", "Speech models"], ["report", "Report AI"], ["done", "Ready"]];
 
+/** Opens in the default browser; inside the desktop window a plain link would do nothing. */
+function A({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" onClick={(e) => {
+      if (!isTauri()) return;
+      e.preventDefault();
+      import("@tauri-apps/plugin-shell").then(({ open }) => open(href)).catch(() => {});
+    }}>{children}</a>
+  );
+}
+
 const gb = (b: number) => (b / 1024 ** 3).toFixed(b > 1024 ** 3 * 10 ? 0 : 1);
 
 function usePoll<T>(fn: () => Promise<T>, active: boolean, ms = 1000): T | null {
@@ -130,9 +141,9 @@ function SpeakersStep({ s, next, back }: { s: Settings; next: () => void; back: 
         To tell voices apart on this PC, NoteTaker uses the free pyannote models. Their makers ask each user to accept their terms once, with a free Hugging Face account:
       </span>
       <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
-        <li>Create a free account at <a href="https://huggingface.co/join" target="_blank" rel="noreferrer">huggingface.co/join</a>.</li>
-        <li>Accept the terms on <a href="https://huggingface.co/pyannote/speaker-diarization-community-1" target="_blank" rel="noreferrer">speaker-diarization-community-1</a>.</li>
-        <li>Create a <b>Read</b> token at <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer">huggingface.co/settings/tokens</a> and paste it here.</li>
+        <li>Create a free account at <A href="https://huggingface.co/join">huggingface.co/join</A>.</li>
+        <li>Accept the terms on <A href="https://huggingface.co/pyannote/speaker-diarization-community-1">speaker-diarization-community-1</A>.</li>
+        <li>Create a <b>Read</b> token at <A href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</A> and paste it here.</li>
       </ol>
       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <input type="password" autoComplete="off" style={{ flex: "1 1 320px" }} value={token} onChange={(e) => setToken(e.target.value)}
@@ -253,7 +264,7 @@ function ReportStep({ sys, s, save, next, back }: { sys: SystemInfo | null; s: S
                   onClick={() => run("install", async () => { await invoke("install_ollama"); await waitForOllama(); })}>
                   {busy === "install" ? "Installing Ollama… (Windows may ask for permission)" : "Install Ollama"}</button></div>
               ) : (
-                <span>Install it from <a href="https://ollama.com/download/windows" target="_blank" rel="noreferrer">ollama.com/download</a>, then press Check again.</span>
+                <span>Install it from <A href="https://ollama.com/download/windows">ollama.com/download</A>, then press Check again.</span>
               )}
             </div>
           ) : !ollama.running ? (
@@ -283,7 +294,7 @@ function ReportStep({ sys, s, save, next, back }: { sys: SystemInfo | null; s: S
 
       {choice === "cloud" && (
         <div className="col" style={{ gap: 8 }}>
-          <span>Paste your Anthropic API key (from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">console.anthropic.com</a>). Other providers (OpenAI, Groq, OpenRouter, LM Studio) are in Settings.</span>
+          <span>Paste your Anthropic API key (from <A href="https://console.anthropic.com/settings/keys">console.anthropic.com</A>). Other providers (OpenAI, Groq, OpenRouter, LM Studio) are in Settings.</span>
           <div className="row" style={{ gap: 8 }}>
             <input type="password" autoComplete="off" style={{ flex: "1 1 320px" }} value={key} onChange={(e) => setKey(e.target.value)}
               placeholder={s.secrets_set?.anthropic_api_key ? "•••••••• saved" : "sk-ant-…"} aria-label="Anthropic API key" />

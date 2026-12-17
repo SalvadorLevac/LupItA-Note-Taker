@@ -55,6 +55,24 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
   Sentences split across speakers ("Speaker 4: we") are re-joined automatically.
 - **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
 
+## Install on Windows
+
+1. Download `NoteTaker_x.y.z_x64-setup.exe` from the repository's **Releases** page (or, for a test build, from the **Artifacts** of a "Windows build and test" run under **Actions**).
+2. Run it. The installer is small (about 30 MB) and installs for your user only, without admin rights.
+3. On first launch, NoteTaker installs its AI engine into `%LOCALAPPDATA%\NoteTaker\runtime`:
+   - about 4 GB with an NVIDIA graphics card (driver for CUDA 12.6 or newer);
+   - about 1 GB on the processor.
+   This happens once. After an app update, only a quick refresh runs.
+4. A short setup follows. Every step can be skipped and redone later with **Settings → Run setup again**:
+   - **This PC:** memory and graphics card are checked, and a transcription accuracy level is recommended.
+   - **Speaker recognition (optional):** a free Hugging Face token. Accept the terms of `pyannote/speaker-diarization-community-1`, create a Read token and paste it in. The token is checked before it is saved.
+   - **Speech models:** these download with a progress bar, and you can continue while they download.
+   - **Report AI:** choose one:
+     - Ollama on your PC. NoteTaker installs it with winget, starts it and downloads `qwen3:4b`, `qwen3:8b` or `qwen3:14b` to match your memory.
+     - An API key for a cloud model.
+
+Keys and tokens are stored in Windows Credential Manager. The installer is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". In that case choose **More info → Run anyway**.
+
 ## Run it on Windows (development)
 
 Prerequisites: Python 3.11, Node 20+, Rust (stable, MSVC), and the Microsoft C++ Build Tools. Two optional extras:
@@ -73,26 +91,26 @@ $env:NOTETAKER_TOKEN="dev"; .\.venv\Scripts\python -m notetaker_ai --port 8765
 cd apps\desktop
 npm install
 $env:NOTETAKER_DEV_URL="http://127.0.0.1:8765"; $env:NOTETAKER_DEV_TOKEN="dev"; npx tauri dev
+# or only the UI in a browser: $env:VITE_API_TOKEN="dev"; npm.cmd run dev  → http://localhost:1420
 ```
 
-### First-time setup in the app
-
-- **Local speaker recognition** needs a free Hugging Face token.
-  1. Accept the terms for `pyannote/speaker-diarization-community-1` on huggingface.co.
-  2. Paste your token in Settings → API keys.
-- **Cloud transcription:** add a Deepgram API key. **Cloud report:** add an Anthropic API key.
-- Keys are stored in Windows Credential Manager.
-- Models download once on first use (about 0.5–3 GB, depending on the Whisper size).
-- On a PC with an NVIDIA GPU, set `"refine_model": "large-v3"` in `%LOCALAPPDATA%\NoteTaker\settings.json` for the best accuracy.
+The setup screens appear on first start in development too. Press **Skip setup** if you have already set things up.
 
 ## Build the installer
 
+GitHub Actions builds it on every push (`.github/workflows/windows.yml`). Before building, it:
+
+- installs the AI engine on a clean Windows machine exactly as the app does;
+- starts the service;
+- runs the tests.
+
+To publish a release, push a tag such as `v0.2.0`. To build it yourself, install [uv](https://docs.astral.sh/uv/) and run:
+
 ```powershell
-.\scripts\build-windows.ps1            # full local-AI build (large: includes PyTorch)
-.\scripts\build-windows.ps1 -CloudOnly # small build, uses cloud engines
+.\scripts\build-windows.ps1
 ```
 
-The installer (`.exe` / `.msi`) ends up in `apps\desktop\src-tauri\target\release\bundle\`. Sign it (Azure Artifact Signing or an OV certificate) before giving it to others, so Windows SmartScreen does not warn.
+The installer ends up in `apps\desktop\src-tauri\target\release\bundle\nsis\`. Sign it (Azure Artifact Signing or an OV certificate) before giving it to others, so Windows SmartScreen does not warn.
 
 ## Try the UI without a mic or AI models
 
@@ -125,6 +143,7 @@ The 58 tests cover:
 - `notetaker.db`: meetings, transcripts, people and voice profiles.
 - `meetings\<id>\`: audio tracks and the playback copy.
 - `settings.json` and `service.log`.
+- `runtime\`: Python and the AI libraries (`runtime.json` records the installed version). Delete this folder to force a clean reinstall of the engine.
 
 The service listens on `127.0.0.1` only and requires a random token that the app generates at each launch.
 
