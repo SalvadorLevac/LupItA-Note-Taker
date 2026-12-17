@@ -215,11 +215,19 @@ def check_hf_token(token: str) -> dict:
 
 
 # --------------------------------------------------------------------------- Ollama
+def ollama_installed() -> bool:
+    """Ollama's Windows installer puts it in %LOCALAPPDATA%\\Programs\\Ollama; PATH may not be updated for running apps."""
+    if shutil.which("ollama"):
+        return True
+    local = os.environ.get("LOCALAPPDATA")
+    return bool(local) and (Path(local) / "Programs" / "Ollama" / "ollama.exe").exists()
+
+
 def ollama_status(url: str) -> dict:
     try:
         v = httpx.get(f"{url.rstrip('/')}/api/version", timeout=3).json().get("version")
     except (httpx.HTTPError, ValueError):
-        return {"running": False, "version": None, "installed": bool(shutil.which("ollama")), "models": []}
+        return {"running": False, "version": None, "installed": ollama_installed(), "models": []}
     try:
         tags = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5).json().get("models", [])
     except (httpx.HTTPError, ValueError):

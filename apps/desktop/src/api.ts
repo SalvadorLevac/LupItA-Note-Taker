@@ -111,6 +111,7 @@ export interface Settings {
   local: Record<string, string>;
   cloud: Record<string, string>;
   voices: { match_threshold: number };
+  setup?: { completed: boolean };
   report: { default_template: string };
   transcription: { language: "en" | "es" | "fr" | "auto"; accuracy: "fast" | "balanced" | "accurate" | "maximum"; vocabulary: string[] };
   secrets_set: Record<string, boolean>;
@@ -126,13 +127,20 @@ export type LiveEvent =
 let base = "";
 let token = "";
 
-export async function connect(): Promise<void> {
-  const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
-  if (w.__TAURI_INTERNALS__) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const b = await invoke<{ url: string; token: string }>("backend");
+export const isTauri = () => Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const core = await import("@tauri-apps/api/core");
+  return core.invoke<T>(cmd, args);
+}
+
+/** Connects to the AI service. Returns "needs_runtime" when the desktop app must install the AI engine first. */
+export async function connect(): Promise<"ready" | "needs_runtime"> {
+  if (isTauri()) {
+    const b = await invoke<{ url: string; token: string; service: "running" | "needs_runtime" }>("backend");
     base = b.url;
     token = b.token;
+    if (b.service === "needs_runtime") return "needs_runtime";
   } else {
     base = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8765";
     token = import.meta.env.VITE_API_TOKEN ?? "";
@@ -141,7 +149,7 @@ export async function connect(): Promise<void> {
   for (let i = 0; i < 120; i++) {
     try {
       const r = await fetch(`${base}/health`);
-      if (r.ok) return;
+      if (r.ok) return "ready";
     } catch {
       /* not up yet */
     }
@@ -226,6 +234,32 @@ export function subscribe(onEvent: (e: LiveEvent) => void): () => void {
     ws?.close();
   };
 }
+
+export interface SystemInfo {
+  ram_gb: number;
+  gpu: { name: string; vram_gb: number | null } | null;
+  gpu_usable: boolean;
+  recommended_ollama_model: string;
+  recommended_accuracy: "fast" | "balanced" | "accurate" | "maximum";
+}
+
+export interface DownloadItem {
+  id: string; label: string; state: "pending" | "downloading" | "done" | "error" | "skipped";
+  bytes: number; total: number; error?: string; note?: string | null;
+}
+
+export const setupApi = {
+  system: () => call<SystemInfo>("GET", "/setup/system"),
+  startDownloads: () => call<{ running: boolean; done: boolean; items: DownloadItem[] }>("POST", "/setup/models", {}),
+  downloads: () => call<{ running: boolean; done: boolean; items: DownloadItem[] }>("GET", "/setup/models"),
+  checkHfToken: (token: string) =>
+    call<{ ok: boolean; repos: Record<string, { ok: boolean; error?: string }> }>("POST", "/setup/hf-token", { token }),
+  ollama: () => call<{ running: boolean; installed: boolean; version: string | null; models: string[] }>("GET", "/ollama/status"),
+  pull: (model: string) => call<PullState>("POST", "/ollama/pull", { model }),
+  pullStatus: () => call<PullState>("GET", "/ollama/pull"),
+};
+
+export interface PullState { model: string | null; status: string; completed: number; total: number; error: string | null }
 
 export const fmt = (ms: number | null | undefined) => {
   const s = Math.max(0, Math.floor((ms ?? 0) / 1000));

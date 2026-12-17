@@ -5,6 +5,8 @@ import Library from "./screens/Library";
 import Recording from "./screens/Recording";
 import Report from "./screens/Report";
 import SettingsScreen from "./screens/Settings";
+import RuntimeSetup from "./screens/RuntimeSetup";
+import Setup from "./screens/Setup";
 import { MicIcon } from "./components/Icons";
 
 export type Route =
@@ -19,11 +21,18 @@ export default function App() {
   const [route, setRoute] = useState<Route>({ name: "library" });
   const [status, setStatus] = useState<RecordingStatus>({ recording: false });
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [needsRuntime, setNeedsRuntime] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let unsub = () => {};
     connect()
-      .then(async () => {
+      .then(async (state) => {
+        if (state === "needs_runtime") {
+          setNeedsRuntime(true);
+          return;
+        }
+        setNeedsRuntime(false);
         setSettings(await api.settings());
         const st = await api.status();
         setStatus(st);
@@ -33,15 +42,18 @@ export default function App() {
       })
       .catch((e) => setError(String(e.message ?? e)));
     return () => unsub();
-  }, []);
+  }, [attempt]);
 
   useLive((e) => {
     if (e.type === "status") setStatus(e);
     if (e.type === "ai_paused") setStatus((s) => ({ ...s, ai_paused: e.paused }));
   });
 
+  if (needsRuntime) return <RuntimeSetup onDone={() => { setNeedsRuntime(false); setAttempt((a) => a + 1); }} />;
   if (error) return <div className="main"><div className="banner warn">{error}</div></div>;
   if (!ready || !settings) return <div className="main muted">Starting NoteTaker…</div>;
+
+  if (!settings.setup?.completed) return <Setup settings={settings} onDone={setSettings} />;
 
   const go = (r: Route) => setRoute(r);
   const engines = settings.engines;

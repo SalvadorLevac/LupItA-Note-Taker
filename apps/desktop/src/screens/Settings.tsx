@@ -111,7 +111,11 @@ export default function SettingsScreen({ settings, onSaved }: { settings: Settin
 
   return (
     <div className="col" style={{ gap: 20, maxWidth: 1040 }}>
-      <h1>Settings</h1>
+      <div className="row between">
+        <h1>Settings</h1>
+        <button className="btn" title="Download models, add the speaker token or set up the report AI again"
+          onClick={() => save({ setup: { completed: false } })}>Run setup again</button>
+      </div>
       {msg && <div className="banner" role="status" onClick={() => setMsg(null)}>{msg}</div>}
 
       <section className="card col" style={{ gap: 16 }} aria-labelledby="audio-h">

@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/live.ts","./src/main.tsx","./src/components/Icons.tsx","./src/screens/Library.tsx","./src/screens/Recording.tsx","./src/screens/Report.tsx","./src/screens/Settings.tsx"],"version":"5.9.3"}
+{"root":["./src/App.tsx","./src/api.ts","./src/live.ts","./src/main.tsx","./src/components/Icons.tsx","./src/components/TemplatePicker.tsx","./src/screens/Library.tsx","./src/screens/Recording.tsx","./src/screens/Report.tsx","./src/screens/RuntimeSetup.tsx","./src/screens/Settings.tsx","./src/screens/Setup.tsx"],"version":"5.9.3"}

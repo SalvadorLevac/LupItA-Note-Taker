@@ -217,7 +217,7 @@ def export(detail: dict, fmt: str, folder: Path) -> Path:
     base = safe_filename(detail["meeting"]["title"])
     if fmt == "md":
         p = folder / f"{base}.md"
-        p.write_text(to_markdown(detail), "utf-8")
+        p.write_text(to_markdown(detail), "utf-8", newline="\n")  # same file on every OS
     elif fmt == "docx":
         p = folder / f"{base}.docx"
         to_docx(detail, p)
