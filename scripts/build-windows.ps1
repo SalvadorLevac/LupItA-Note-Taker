@@ -1,4 +1,4 @@
-# Builds the small NoteTaker installer (about 30 MB): the desktop app, uv, the AI service package and the
+# Builds the small NoteTaker installer (about 20 MB): the desktop app, uv, the AI service package and the
 # exact dependency lists. The AI engine itself (Python + libraries) is installed by the app on first launch.
 # Needs: Node 20+, Rust (MSVC) and uv (https://docs.astral.sh/uv/). GitHub Actions runs the same steps.
 $ErrorActionPreference = "Stop"

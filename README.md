@@ -58,7 +58,7 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
 ## Install on Windows
 
 1. Download `NoteTaker_x.y.z_x64-setup.exe` from the repository's **Releases** page (or, for a test build, from the **Artifacts** of a "Windows build and test" run under **Actions**).
-2. Run it. The installer is small (about 30 MB) and installs for your user only, without admin rights.
+2. Run it. The installer is small (about 20 MB) and installs for your user only, without admin rights.
 3. On first launch, NoteTaker installs its AI engine into `%LOCALAPPDATA%\NoteTaker\runtime`:
    - about 4 GB with an NVIDIA graphics card (driver for CUDA 12.6 or newer);
    - about 1 GB on the processor.
