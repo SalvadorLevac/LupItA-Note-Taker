@@ -78,6 +78,37 @@ def pcm_file_to_wav(pcm: Path, wav_path: Path) -> int:
     return int(len(data) / 2 / SR * 1000)
 
 
+def soft_limit(x: np.ndarray, ceiling: float = 0.97, knee: float = 0.8) -> np.ndarray:
+    """Leave normal levels untouched and bend only peaks above knee*ceiling, so one loud
+    moment does not turn the whole recording down (approach taken from Meetily's mixer)."""
+    t = knee * ceiling
+    a = np.abs(x)
+    over = a > t
+    if not np.any(over):
+        return x.astype(np.float32)
+    y = x.astype(np.float32).copy()
+    y[over] = np.sign(x[over]) * (t + (ceiling - t) * np.tanh((a[over] - t) / (ceiling - t)))
+    return y
+
+
+def normalize_loudness(x: np.ndarray, target_dbfs: float = -23.0, max_gain_db: float = 20.0) -> np.ndarray:
+    """Bring speech to a steady level (about -23 dBFS RMS over active 50 ms frames, close to the
+    EBU R128 target Meetily uses for the microphone). Quiet laptop mics get up to +20 dB."""
+    if len(x) == 0:
+        return x
+    frame = SR // 20
+    n = len(x) - len(x) % frame
+    if n == 0:
+        return x
+    power = np.mean(np.square(x[:n].reshape(-1, frame)), axis=1)
+    active = power[power > 10 ** (-55 / 10)]  # ignore silence below -55 dBFS
+    if len(active) == 0:
+        return x
+    level_db = 10 * np.log10(float(np.mean(active)) + 1e-12)
+    gain_db = float(np.clip(target_dbfs - level_db, -12.0, max_gain_db))
+    return soft_limit(x * (10 ** (gain_db / 20)))
+
+
 def mix(tracks: list[np.ndarray]) -> np.ndarray:
     tracks = [t for t in tracks if t is not None and len(t)]
     if not tracks:
@@ -86,10 +117,7 @@ def mix(tracks: list[np.ndarray]) -> np.ndarray:
     out = np.zeros(n, dtype=np.float32)
     for t in tracks:
         out[: len(t)] += t
-    peak = float(np.max(np.abs(out))) if len(out) else 0.0
-    if peak > 0.99:
-        out /= peak / 0.99
-    return out
+    return soft_limit(out)
 
 
 def encode_opus(wav_path: Path, out_path: Path) -> bool:
@@ -100,3 +128,23 @@ def encode_opus(wav_path: Path, out_path: Path) -> bool:
     r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(wav_path), "-c:a", "libopus", "-b:a", "24k",
                         str(out_path)], capture_output=True)
     return r.returncode == 0 and out_path.exists()
+
+
+IMPORT_EXTENSIONS = ("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac", "wma", "webm", "mp4", "mkv", "mov")
+
+
+def decode_to_wav(src: Path, dst: Path) -> int:
+    """Decode any audio/video file to 16 kHz mono WAV with ffmpeg (WAV works without it).
+    Returns the duration in ms."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", str(SR),
+                            "-sample_fmt", "s16", str(dst)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise ValueError(f"Could not read this file: {r.stderr.strip()[:200] or 'unknown format'}")
+    elif src.suffix.lower() == ".wav":
+        write_wav(dst, read_wav(src))
+    else:
+        raise ValueError("Importing this format needs ffmpeg. Install ffmpeg or import a .wav file.")
+    with wave.open(str(dst), "rb") as w:
+        return int(w.getnframes() / w.getframerate() * 1000)

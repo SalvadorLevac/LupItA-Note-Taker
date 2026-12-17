@@ -10,12 +10,14 @@ from typing import Callable
 
 from .audio.devices import Backend, get_backend
 from .audio.recorder import MicTester, Recorder
-from .audio.util import encode_opus, mix, pcm_file_to_wav, read_wav, write_wav
+from .audio.util import (IMPORT_EXTENSIONS, decode_to_wav, encode_opus, mix, normalize_loudness, pcm_file_to_wav,
+                         read_wav, write_wav)
 from .config import Settings, data_dir
 from .db import DB
 from .engines.registry import Engines
 from .live import LiveTranscriber
 from .pipeline import process_meeting, remember_voice
+from .templates import get_template, list_templates
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +46,9 @@ class Service:
         self._subs: list[Publisher] = []
         self._lock = threading.RLock()
         self._jobs: queue.Queue = queue.Queue()
+        self._ai_running = threading.Event()  # cleared while the user has paused the AI
+        self._ai_running.set()
+        self._current_job: str | None = None
         threading.Thread(target=self._worker, daemon=True).start()
         self._recover()
 
@@ -63,6 +68,34 @@ class Service:
             except Exception:
                 log.exception("subscriber failed")
 
+    # --- pause / resume AI ---------------------------------------------------------
+    @property
+    def ai_paused(self) -> bool:
+        return not self._ai_running.is_set()
+
+    def pause_ai(self, paused: bool) -> dict:
+        """Pause or resume all AI work. Running work stops at the next safe point (between transcript
+        segments, processing steps or report requests); recording keeps capturing audio."""
+        if paused:
+            self._ai_running.clear()
+        else:
+            self._ai_running.set()
+        self.publish({"type": "ai_paused", "paused": paused})
+        return {"ai_paused": self.ai_paused}
+
+    def checkpoint(self) -> None:
+        if self._ai_running.is_set():
+            return
+        mid = self._current_job
+        previous = self.progress.get(mid) if mid else None
+        if mid:
+            self.progress[mid] = "Paused"
+            self.publish({"type": "progress", "meeting_id": mid, "stage": "Paused"})
+        self._ai_running.wait()
+        if mid and previous is not None:
+            self.progress[mid] = previous
+            self.publish({"type": "progress", "meeting_id": mid, "stage": previous})
+
     # --- devices ----------------------------------------------------------------
     def devices(self) -> dict:
         b = self.backend
@@ -78,7 +111,24 @@ class Service:
             self.tester = None
 
     # --- recording ------------------------------------------------------------
-    def start_recording(self, title: str, mode: str, device_id: str | None, capture_system: bool | None) -> dict:
+    # --- templates -----------------------------------------------------------------
+    @property
+    def templates_dir(self) -> Path:
+        p = self.root / "templates"
+        p.mkdir(exist_ok=True)
+        return p
+
+    def templates(self) -> list[dict]:
+        return list_templates(self.templates_dir)
+
+    def _template_id(self, template: str | None) -> str:
+        tid = template or self.settings.get("report", "default_template") or "standard_meeting"
+        if get_template(tid, self.templates_dir) is None:
+            raise ValueError(f"Unknown template '{tid}'.")
+        return tid
+
+    def start_recording(self, title: str, mode: str, device_id: str | None, capture_system: bool | None,
+                        template: str | None = None) -> dict:
         with self._lock:
             if self.session:
                 raise RuntimeError("A recording is already in progress.")
@@ -87,7 +137,7 @@ class Service:
                 device_id = self.settings.get("audio", "online_mic" if mode == "online" else "in_person_mic")
             if capture_system is None:
                 capture_system = bool(self.settings.get("audio", "capture_system_audio", True))
-            meeting = self.db.create_meeting(title or "Untitled meeting", mode, device_id)
+            meeting = self.db.create_meeting(title or "Untitled meeting", mode, device_id, self._template_id(template))
             folder = self.meeting_dir(meeting["id"])
             rec = Recorder(self.backend, folder, mode, device_id, capture_system,
                            denoise=bool(self.settings.get("audio", "noise_suppression", True)))
@@ -100,7 +150,7 @@ class Service:
                     self.publish({"type": "live_segment", "meeting_id": mid, **row, "track": seg["track"]})
 
                 try:
-                    live = LiveTranscriber(self.engines.stt(live=True), emit)
+                    live = LiveTranscriber(self.engines.stt(live=True), emit, is_paused=lambda: self.ai_paused)
                     rec.listeners.append(live.on_audio)
                 except Exception as e:
                     log.warning("live transcription disabled: %s", e)
@@ -117,8 +167,9 @@ class Service:
     def status(self) -> dict:
         s = self.session
         if not s:
-            return {"recording": False, "test_level": round(self.tester.level, 3) if self.tester else None}
-        return {"recording": True, "meeting_id": s.meeting["id"], "title": s.meeting["title"], "mode": s.recorder.mode,
+            return {"recording": False, "test_level": round(self.tester.level, 3) if self.tester else None,
+                    "ai_paused": self.ai_paused}
+        return {"recording": True, "ai_paused": self.ai_paused, "meeting_id": s.meeting["id"], "title": s.meeting["title"], "mode": s.recorder.mode,
                 "paused": s.recorder.paused, "elapsed_ms": s.recorder.elapsed_ms, "levels": s.recorder.levels(),
                 "live_transcription": s.live is not None, "warnings": s.recorder.warnings,
                 "device_id": s.recorder.mic_id}
@@ -127,6 +178,13 @@ class Service:
         if not self.session:
             raise RuntimeError("Not recording.")
         (self.session.recorder.pause if paused else self.session.recorder.resume)()
+        return self.status()
+
+    def switch_mic(self, device_id: str | None) -> dict:
+        if not self.session:
+            raise RuntimeError("Not recording.")
+        self.session.recorder.switch_mic(device_id)
+        self.db.update_meeting(self.session.meeting["id"], mic_device=device_id)
         return self.status()
 
     def bookmark(self, note: str) -> dict:
@@ -157,7 +215,8 @@ class Service:
             dur = pcm_file_to_wav(pcm, wav)
             pcm.unlink(missing_ok=True)
             self.db.add_track(mid, kind, str(wav), dur)
-            arrays.append(read_wav(wav))
+            x = read_wav(wav)
+            arrays.append(normalize_loudness(x) if kind in ("mic", "room") else x)
         playback = folder / "playback.wav"
         write_wav(playback, mix(arrays))
         opus = folder / "playback.opus"
@@ -165,6 +224,39 @@ class Service:
             playback.unlink(missing_ok=True)
             playback = opus
         self.db.add_track(mid, "playback", str(playback), 0)
+
+    # --- import (idea from Meetily's "Import & Enhance") ------------------------------
+    def import_audio(self, upload: Path, filename: str, title: str | None, template: str | None,
+                     mode: str = "in_person") -> dict:
+        ext = Path(filename).suffix.lower().lstrip(".")
+        if ext not in IMPORT_EXTENSIONS:
+            raise ValueError(f"Unsupported file type .{ext}. Supported: {', '.join(IMPORT_EXTENSIONS)}")
+        tid = self._template_id(template)
+        meeting = self.db.create_meeting(title or Path(filename).stem, mode, None, tid, source="imported",
+                                         status="queued")
+        mid = meeting["id"]
+        folder = self.meeting_dir(mid)
+        try:
+            wav = folder / "imported.wav"
+            dur = decode_to_wav(upload, wav)
+            if dur < 1000:
+                raise ValueError("The file has less than one second of audio.")
+        except Exception:
+            self.delete_meeting(mid)
+            raise
+        finally:
+            upload.unlink(missing_ok=True)
+        self.db.add_track(mid, "imported", str(wav), dur)
+        playback = folder / "playback.opus"
+        self.db.add_track(mid, "playback", str(playback if encode_opus(wav, playback) else wav), 0)
+        self.db.update_meeting(mid, duration_ms=dur)
+        self.enqueue(mid)
+        return self.db.meeting(mid)
+
+    def reprocess(self, mid: str, template: str | None = None) -> None:
+        if template:
+            self.db.update_meeting(mid, template=self._template_id(template))
+        self.enqueue(mid)
 
     def meeting_dir(self, mid: str) -> Path:
         p = self.root / "meetings" / mid
@@ -185,16 +277,19 @@ class Service:
     def _worker(self) -> None:
         while True:
             mid = self._jobs.get()
+            self._current_job = mid
+            self.checkpoint()  # do not start new work while paused
 
             def progress(stage: str, mid=mid) -> None:
                 self.progress[mid] = stage
                 self.publish({"type": "progress", "meeting_id": mid, "stage": stage})
 
             try:
-                process_meeting(self.db, self.engines, mid, progress)
+                process_meeting(self.db, self.engines, mid, progress, self.templates_dir, self.checkpoint)
             except Exception as e:
                 log.warning("meeting %s failed: %s", mid, e)
             finally:
+                self._current_job = None
                 self.progress.pop(mid, None)
                 m = self.db.meeting(mid)
                 self.publish({"type": "meeting_updated", "meeting_id": mid, "status": m["status"] if m else "deleted"})
@@ -237,6 +332,7 @@ class Service:
         shutil.rmtree(self.root / "meetings" / mid, ignore_errors=True)
 
     def shutdown(self) -> None:
+        self._ai_running.set()  # release anything waiting on a pause
         self.stop_test()
         if self.session:
             try:

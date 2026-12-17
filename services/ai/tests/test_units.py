@@ -55,7 +55,11 @@ def test_extract_json_from_fenced_text():
 
 def test_chunking():
     chunks = chunk_lines(["x" * 100] * 10, limit=250)
-    assert len(chunks) == 5
+    assert len(chunks) == 5  # 100-char lines are bigger than a quarter chunk: no overlap
+    lines = [f"[00:{i:02d}] A: line {i}" for i in range(40)]
+    chunks = chunk_lines(lines, limit=300)
+    assert chunks[1].splitlines()[0] in chunks[0]  # the next chunk repeats context from the previous one
+    assert all(line in "\n".join(chunks) for line in lines)
 
 
 def test_deepgram_parse():
@@ -75,3 +79,88 @@ def test_track_energy_fallback():
 
 def test_resample_length():
     assert len(resample(np.zeros(48_000, np.float32), 48_000)) == SR
+
+
+def test_missing_cuda_libraries_fall_back_to_cpu(monkeypatch):
+    """An NVIDIA GPU without cuBLAS/cuDNN installed must not break transcription (seen on a real Windows PC)."""
+    import sys
+    import types
+
+    from notetaker_ai.engines import stt
+
+    loaded = []
+
+    class Seg:
+        def __init__(self):
+            self.text, self.start, self.end, self.words = " hello", 0.0, 0.5, None
+
+    class FakeWhisper:
+        def __init__(self, name, device, compute_type):
+            loaded.append(device)
+            self.device = device
+
+        def transcribe(self, audio, **kw):
+            def gen():
+                if self.device == "cuda":  # faster-whisper fails lazily, while iterating
+                    raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+                yield Seg()
+            return gen(), None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeWhisper))
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: 1))
+    monkeypatch.setattr(stt, "_cuda_broken", False)
+    monkeypatch.setattr(stt.LocalWhisperSTT, "_cache", {})
+    out = stt.LocalWhisperSTT("base.en", "auto").transcribe(np.zeros(16000, np.float32), live=True)
+    assert out.text == "hello" and loaded == ["cuda", "cpu"]
+    stt.LocalWhisperSTT("small.en", "auto").transcribe(np.zeros(16000, np.float32))
+    assert loaded[-1] == "cpu"  # later models go straight to the CPU
+
+
+def test_diarizer_failure_never_fails_the_meeting(tmp_path):
+    """A gated/unauthorized pyannote download (401) must fall back, not fail processing (seen on Windows)."""
+    import time as _t
+
+    from fastapi.testclient import TestClient
+    from fakes import FakeBackend, FakeEngines
+    from notetaker_ai.api import create_app
+    from notetaker_ai.config import Settings
+    from notetaker_ai.engines.speakers import PyannoteDiarizer
+    from notetaker_ai.engines.base import EngineError
+    from notetaker_ai.service import Service
+
+    class Gated:
+        def diarize(self, audio, num_speakers=None):
+            raise OSError("401 Client Error. Cannot access gated repo for url https://huggingface.co/...")
+
+    eng = FakeEngines()
+    eng.diarizer = lambda: Gated()
+    s = Service(root=tmp_path, settings=Settings(tmp_path / "s.json"), engines=eng, backend=FakeBackend())
+    c = TestClient(create_app(s, token=""))
+    c.post("/recording", json={"mode": "online"})
+    _t.sleep(2.5)
+    mid = c.post("/recording/stop").json()["id"]
+    for _ in range(100):
+        d = c.get(f"/meetings/{mid}").json()
+        if d["meeting"]["status"] in ("ready", "error"):
+            break
+        _t.sleep(0.1)
+    assert d["meeting"]["status"] == "ready" and "401" in d["meeting"]["error"]
+    assert d["segments"] and d["summary"]
+    s.shutdown()
+    try:
+        PyannoteDiarizer("pyannote/x", None).diarize(np.zeros(10, np.float32))
+    except EngineError as e:
+        assert "Hugging Face token" in str(e)
+    else:
+        raise AssertionError("expected a clear message when no token is set")
+
+
+def test_voice_samples_prefer_long_spread_out_moments():
+    from notetaker_ai.db import voice_samples
+
+    segs = [{"speaker_id": "A", "start_ms": t, "end_ms": t + d} for t, d in
+            [(0, 9000), (5000, 8000), (60_000, 7000), (120_000, 6000), (200_000, 1000)]]
+    segs.append({"speaker_id": "B", "start_ms": 10_000, "end_ms": 30_000})
+    assert voice_samples(segs, "A") == [0, 60_000, 120_000]  # 5000 is too close to 0
+    assert voice_samples(segs, "B") == [10_000]               # only one stretch available
+    assert voice_samples(segs, "C") == []

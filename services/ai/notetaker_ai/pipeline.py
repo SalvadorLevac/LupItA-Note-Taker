@@ -7,11 +7,12 @@ from typing import Callable
 
 import numpy as np
 
-from .audio.util import SR, mix, read_wav
+from .audio.util import SR, mix, normalize_loudness, read_wav
 from .db import DB
 from .engines.base import EngineError, Turn, Word
 from .engines.report import generate_report
 from .engines.speakers import TrackEnergyDiarizer
+from .templates import get_template
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,48 @@ def assign_speakers(words: list[Word], turns: list[Turn]) -> list[str]:
     return out
 
 
+SENTENCE_END = (".", "?", "!")
+
+
+def merge_fragments(segs: list[dict], max_words: int = 3, max_gap_ms: int = 1000) -> list[dict]:
+    """Speaker-boundary jitter splits sentences into tiny pieces ("Speaker 4: we"). Re-join them:
+    a short piece that does not end a sentence joins the next segment (the sentence continues there);
+    a short piece that ends a sentence joins the previous segment if that one was left unfinished."""
+    out = [dict(s) for s in segs]
+    changed = True
+    while changed:
+        changed = False
+        for i, s in enumerate(out):
+            words = s["text"].split()
+            if not words or len(words) > max_words:
+                continue
+            ends = s["text"].rstrip().endswith(SENTENCE_END)
+            nxt = out[i + 1] if i + 1 < len(out) else None
+            prv = out[i - 1] if i > 0 else None
+            if not ends and nxt and nxt["start_ms"] - s["end_ms"] <= max_gap_ms:
+                nxt["text"] = s["text"].rstrip() + " " + nxt["text"].lstrip()
+                nxt["start_ms"] = s["start_ms"]
+            elif ends and prv and s["start_ms"] - prv["end_ms"] <= max_gap_ms \
+                    and not prv["text"].rstrip().endswith(SENTENCE_END):
+                prv["text"] = prv["text"].rstrip() + " " + s["text"].lstrip()
+                prv["end_ms"] = s["end_ms"]
+            else:
+                continue
+            del out[i]
+            changed = True
+            break
+    # neighbours by the same speaker with almost no gap read as one turn
+    merged: list[dict] = []
+    for s in out:
+        if merged and merged[-1]["speaker_key"] == s["speaker_key"] and s["start_ms"] - merged[-1]["end_ms"] <= 300 \
+                and s["end_ms"] - merged[-1]["start_ms"] <= 30_000:
+            merged[-1]["text"] += " " + s["text"]
+            merged[-1]["end_ms"] = s["end_ms"]
+        else:
+            merged.append(s)
+    return merged
+
+
 def build_segments(words: list[Word], speakers: list[str], max_len: float = 30.0, gap: float = 1.2) -> list[dict]:
     segs: list[dict] = []
     for w, spk in zip(words, speakers):
@@ -57,8 +100,8 @@ def build_segments(words: list[Word], speakers: list[str], max_len: float = 30.0
             joiner = "" if w.text[:1] in ",.!?;:'" else " "
             cur["text"] += joiner + w.text
             cur["_end"] = w.end
-    return [{"speaker_key": s["speaker_key"], "start_ms": int(s["_start"] * 1000), "end_ms": int(s["_end"] * 1000),
-             "text": s["text"].strip()} for s in segs]
+    return merge_fragments([{"speaker_key": s["speaker_key"], "start_ms": int(s["_start"] * 1000),
+                             "end_ms": int(s["_end"] * 1000), "text": s["text"].strip()} for s in segs])
 
 
 def speaker_audio(audio: np.ndarray, turns: list[Turn], key: str, max_seconds: float = 45.0) -> np.ndarray:
@@ -94,11 +137,37 @@ def match_profiles(embeddings: dict[str, np.ndarray], profiles: list[dict], mode
     return result
 
 
+def release(model) -> None:
+    """Free a model's memory (GPU or RAM) once its step is done, so only one big model is loaded at a time."""
+    fn = getattr(model, "release", None)
+    if fn:
+        try:
+            fn()
+        except Exception as e:
+            log.warning("could not release %s: %s", type(model).__name__, e)
+
+
 def load_tracks(db: DB, meeting_id: str) -> dict[str, np.ndarray]:
-    return {t["kind"]: read_wav(Path(t["path"])) for t in db.tracks(meeting_id) if t["kind"] != "playback"}
+    """Microphone-type tracks are loudness-normalized; system audio is already mastered by the meeting app."""
+    out = {}
+    for t in db.tracks(meeting_id):
+        if t["kind"] == "playback":
+            continue
+        x = read_wav(Path(t["path"]))
+        out[t["kind"]] = normalize_loudness(x) if t["kind"] in ("mic", "room", "imported") else x
+    return out
 
 
-def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambda s: None) -> None:
+def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambda s: None,
+                    templates_dir: Path | None = None, checkpoint: Callable[[], None] | None = None) -> None:
+    """checkpoint() is called at safe points and blocks while the user has paused the AI."""
+    raw_progress = progress
+
+    def progress(stage: str) -> None:  # noqa: F811 - wraps the caller's callback with a pause point
+        if checkpoint:
+            checkpoint()
+        raw_progress(stage)
+
     meeting = db.meeting(meeting_id)
     if not meeting:
         raise ValueError("meeting not found")
@@ -111,18 +180,30 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         duration_ms = int(len(audio) / SR * 1000)
 
         progress("Transcribing")
-        transcript = engines.stt().transcribe(audio)
+        stt = engines.stt()
+        if hasattr(stt, "checkpoint"):
+            stt.checkpoint = checkpoint
+        try:
+            transcript = stt.transcribe(audio)
+        finally:
+            release(stt)  # step 1 done: free the GPU for speaker separation
+        language = transcript.language or getattr(engines, "language", lambda: "en")()
         words = transcript.words
 
         progress("Separating speakers")
         turns: list[Turn]
+        diarizer = None
         try:
             num = None
-            turns = engines.diarizer().diarize(audio, num_speakers=num).turns
-        except EngineError as e:
-            warnings.append(str(e))
+            diarizer = engines.diarizer()
+            turns = diarizer.diarize(audio, num_speakers=num).turns
+        except Exception as e:  # missing token, gated model, download failure: never lose the meeting
+            warnings.append(str(e) if isinstance(e, EngineError) else f"Speaker recognition failed: {e}")
             log.warning("diarization unavailable, using track energy: %s", e)
             turns = TrackEnergyDiarizer(tracks).diarize(audio).turns
+        finally:
+            if diarizer is not None:
+                release(diarizer)
         if not turns and words:
             turns = [Turn(0.0, len(audio) / SR, "room")]
 
@@ -147,6 +228,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
                     break
                 if v is not None:
                     embeddings[key] = v
+        if embedder is not None:
+            release(embedder)  # speaker steps done: the report AI can use the GPU
         matches = match_profiles(embeddings, db.profiles(), embedder.version if embedder else "",
                                  engines.match_threshold()) if embeddings else {}
 
@@ -160,19 +243,27 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
                              "confidence": score, "embedding": embeddings.get(key), "color_index": i})
 
         progress("Writing the report")
-        report, engine_name, model = None, None, None
+        report, engine_name, model, rep = None, None, None, None
         try:
             rep = engines.report()
             engine_name, model = rep.name, getattr(rep, "model", None)
-            report = generate_report(rep, segments, names)
+            template = get_template(meeting.get("template"), templates_dir)
+            if template is None:
+                warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
+                template = get_template(None, templates_dir)
+            report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint,
+                                     vocabulary=getattr(engines, "vocabulary", lambda: [])())
         except EngineError as e:
             warnings.append(f"Report not generated: {e}")
         except Exception as e:  # bad JSON etc.
             log.exception("report failed")
             warnings.append(f"Report not generated: {e}")
+        finally:
+            if rep is not None:
+                release(rep)
 
         db.replace_results(meeting_id, speakers, segments, report, engine_name, model)
-        db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"],
+        db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"], language=language,
                           error="\n".join(warnings) or None)
         progress("Done")
     except EngineError as e:

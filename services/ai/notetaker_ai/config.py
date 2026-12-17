@@ -45,20 +45,34 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "diarization_model": "pyannote/speaker-diarization-community-1",
         "embedding_model": "pyannote/wespeaker-voxceleb-resnet34-LM",
         "ollama_url": "http://localhost:11434",
-        "ollama_model": "llama3.1:8b",
+        "ollama_model": "qwen3:8b",        # recommended for 16 GB RAM; qwen3:14b for 32 GB+
     },
     "cloud": {
         "stt_provider": "deepgram",
         "deepgram_model": "nova-3",
-        "report_provider": "anthropic",
+        "report_provider": "anthropic",   # anthropic | openai | groq | openrouter | custom
         "anthropic_model": "claude-haiku-5-5",
+        "openai_model": "",
+        "groq_model": "",
+        "openrouter_model": "",
+        "custom_model": "",
+        "custom_url": "",                 # e.g. http://localhost:1234/v1 for LM Studio
+    },
+    "report": {
+        "default_template": "standard_meeting",
+    },
+    "transcription": {
+        "language": "en",                 # en | es | fr | auto (detect per meeting)
+        "accuracy": "balanced",           # fast | balanced | accurate (large-v3-turbo) | maximum (large-v3), GPU advised
+        "vocabulary": [],                 # names and terms to spell correctly, e.g. ["SKU", "ISO 9001", "EOS"]
     },
     "voices": {
         "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice
     },
 }
 
-SECRET_NAMES = ("deepgram_api_key", "anthropic_api_key", "huggingface_token")
+SECRET_NAMES = ("deepgram_api_key", "anthropic_api_key", "openai_api_key", "groq_api_key", "openrouter_api_key",
+                "custom_api_key", "huggingface_token")
 
 
 def _merge(base: dict, override: dict) -> dict:

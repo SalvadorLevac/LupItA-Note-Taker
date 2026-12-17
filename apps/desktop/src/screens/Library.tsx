@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmt, type Meeting } from "../api";
 import type { Route } from "../App";
 import { useLive } from "../live";
+import TemplatePicker from "../components/TemplatePicker";
 
 const FILTERS = [
   ["all", "All meetings"],
@@ -24,10 +25,33 @@ export default function Library({ go }: { go: (r: Route) => void }) {
   const [filter, setFilter] = useState("all");
   const [rows, setRows] = useState<Meeting[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [importTemplate, setImportTemplate] = useState("standard_meeting");
+  const [people, setPeople] = useState<{ id: string; display_name: string; meetings: number }[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [match, setMatch] = useState<"any" | "all">("any");
+  const [importing, setImporting] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const importFile = async (file: File) => {
+    setImporting(`Importing ${file.name}…`);
+    setErr(null);
+    try {
+      const m = await api.importAudio(file, importTemplate);
+      setImporting(null);
+      go({ name: "report", id: m.id });
+    } catch (e) {
+      setImporting(null);
+      setErr((e as Error).message);
+    }
+  };
 
   const load = useCallback(() => {
-    api.meetings(q, filter).then(setRows).catch((e) => setErr(e.message));
-  }, [q, filter]);
+    api.meetings(q, filter, selected, match).then(setRows).catch((e) => setErr(e.message));
+    api.voices().then((v) => setPeople(v.filter((p) => p.meetings > 0))).catch(() => {});
+  }, [q, filter, selected, match]);
+
+  const togglePerson = (id: string) =>
+    setSelected((sel) => (sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]));
 
   useEffect(() => {
     const t = setTimeout(load, 200); // debounce typing
@@ -45,11 +69,37 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           <h1>Meetings</h1>
           <span className="muted">{rows ? `${rows.length} meeting${rows.length === 1 ? "" : "s"}` : "Loading…"}</span>
         </div>
-        <label className="col small muted">
-          Search titles, transcripts and people
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" style={{ width: 320 }} />
-        </label>
+        <div className="row" style={{ alignItems: "flex-end" }}>
+          <label className="col small muted">
+            Search titles, transcripts and people
+            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" style={{ width: 300 }} />
+          </label>
+          <TemplatePicker value={importTemplate} onChange={setImportTemplate} label="Template for imports" />
+          <button className="btn" disabled={!!importing} onClick={() => fileInput.current?.click()}
+            title="Transcribe an existing recording (mp3, m4a, wav, mp4, …)">Import audio…</button>
+          <input ref={fileInput} type="file" hidden accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.wma,.webm,.mp4,.mkv,.mov"
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
+        </div>
       </div>
+      {people.length > 0 && (
+        <div className="row" role="group" aria-label="Filter by speakers">
+          <span className="small muted" style={{ fontWeight: 600 }}>Speakers:</span>
+          {people.map((p) => (
+            <button key={p.id} className={`chip ${selected.includes(p.id) ? "on" : ""}`} aria-pressed={selected.includes(p.id)}
+              onClick={() => togglePerson(p.id)}>{p.display_name}</button>
+          ))}
+          {selected.length > 1 && (
+            <div className="seg" role="group" aria-label="Match">
+              <button className={match === "any" ? "on" : ""} aria-pressed={match === "any"} onClick={() => setMatch("any")}
+                title="Meetings with at least one of the selected people">Any of them</button>
+              <button className={match === "all" ? "on" : ""} aria-pressed={match === "all"} onClick={() => setMatch("all")}
+                title="Meetings where all selected people spoke">All of them</button>
+            </div>
+          )}
+          {selected.length > 0 && <button className="btn small" onClick={() => setSelected([])}>Clear</button>}
+        </div>
+      )}
+      {importing && <div className="banner">{importing}</div>}
       <div className="row">
         {FILTERS.map(([id, label]) => (
           <button key={id} className={`chip ${filter === id ? "on" : ""}`} onClick={() => setFilter(id)}>{label}</button>
@@ -68,7 +118,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
                   <div style={{ fontWeight: 600 }}>{m.title}</div>
                   <div className="small muted">{m.topic_names || (m.status === "ready" ? "" : m.progress ?? "")}</div>
                 </td>
-                <td>{m.type === "in_person" ? "In-person" : "Online"}</td>
+                <td>{m.source === "imported" ? "Imported" : m.type === "in_person" ? "In-person" : "Online"}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{new Date(m.started_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</td>
                 <td style={{ fontVariantNumeric: "tabular-nums" }}>{m.duration_ms ? fmt(m.duration_ms) : "—"}</td>
                 <td>{m.people || "—"}</td>
@@ -79,7 +129,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           </tbody>
         </table>
         {rows && rows.length === 0 && (
-          <div className="empty">{q || filter !== "all" ? "No meetings match your search." : "No meetings yet. Start a new recording."}</div>
+          <div className="empty">{q || filter !== "all" || selected.length ? "No meetings match your search." : "No meetings yet. Start a new recording."}</div>
         )}
       </div>
     </>

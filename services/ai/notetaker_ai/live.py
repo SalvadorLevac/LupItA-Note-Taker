@@ -43,9 +43,10 @@ class _Buf:
 
 
 class LiveTranscriber:
-    def __init__(self, stt, emit: Callable[[dict], None]):
+    def __init__(self, stt, emit: Callable[[dict], None], is_paused: Callable[[], bool] = lambda: False):
         self.stt = stt
         self.emit = emit
+        self.is_paused = is_paused
         self.bufs: dict[str, _Buf] = {}
         self.lock = threading.Lock()
         self.jobs: queue.Queue = queue.Queue(maxsize=20)
@@ -91,6 +92,8 @@ class LiveTranscriber:
             if job is None:
                 return
             kind, audio, s0 = job
+            if self.is_paused():
+                continue  # AI paused: skip the preview; the full transcript is still made after Stop
             try:
                 text = self.stt.transcribe(audio, live=True).text.strip()
             except Exception as e:

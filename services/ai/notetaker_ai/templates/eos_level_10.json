@@ -1,0 +1,46 @@
+{
+  "name": "EOS Level 10 Meeting",
+  "description": "Weekly EOS (Entrepreneurial Operating System) Level 10 meeting: segue, scorecard, rocks, headlines, to-dos, IDS and conclude.",
+  "sections": [
+    {
+      "title": "Segue (good news)",
+      "instruction": "Each person's personal and professional good news, one bullet per person starting with their name.",
+      "format": "list"
+    },
+    {
+      "title": "Scorecard",
+      "instruction": "Each measurable reviewed with its owner and whether it is on track or off track; note any that were dropped to the Issues List.",
+      "format": "list"
+    },
+    {
+      "title": "Rock review",
+      "instruction": "Each quarterly Rock with its owner and status (on track, off track, done).",
+      "format": "list"
+    },
+    {
+      "title": "Customer & employee headlines",
+      "instruction": "Short headlines about customers or employees shared in the meeting.",
+      "format": "list"
+    },
+    {
+      "title": "To-do review",
+      "instruction": "Last week's to-dos with owner and whether each is done or not done; state the completion rate if it can be counted.",
+      "format": "list"
+    },
+    {
+      "title": "IDS: Issues identified, discussed and solved",
+      "instruction": "Each issue worked on: what the real issue was, the key points discussed, and the solution or the to-do that resolves it. Mark issues that were not solved and remain on the Issues List.",
+      "format": "list"
+    },
+    {
+      "title": "Cascading messages",
+      "instruction": "Messages that must be communicated to other people or teams after the meeting, and who will share them.",
+      "format": "list"
+    },
+    {
+      "title": "Meeting rating",
+      "instruction": "Each attendee's rating of the meeting from 1 to 10, and the average if every rating was said.",
+      "format": "list"
+    }
+  ]
+}

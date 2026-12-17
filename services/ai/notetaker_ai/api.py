@@ -19,7 +19,20 @@ from . import __version__
 from .export import export as export_file
 from .service import Service
 
+
+def clean_saved_report(d: dict) -> None:
+    """Reports saved before the markup clean-up existed are repaired when shown or exported."""
+    from .engines.report import clean_report
+
+    if d.get("summary"):
+        fixed = clean_report({"summary": d["summary"]["text"], "sections": d["summary"].get("sections") or []})
+        d["summary"]["text"], d["summary"]["sections"] = fixed["summary"], fixed["sections"]
+    clean_report({"action_items": d.get("action_items", []), "decisions": d.get("decisions", []),
+                  "topics": d.get("topics", [])})
+
 log = logging.getLogger(__name__)
+
+MAX_IMPORT_BYTES = 2 * 1024 ** 3
 
 
 class StartBody(BaseModel):
@@ -27,6 +40,11 @@ class StartBody(BaseModel):
     mode: Literal["online", "in_person"] = "online"
     device_id: str | None = None
     capture_system: bool | None = None
+    template: str | None = None
+
+
+class ReprocessBody(BaseModel):
+    template: str | None = None
 
 
 class PauseBody(BaseModel):
@@ -123,10 +141,14 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
     def rec_status():
         return svc.status()
 
+    @app.post("/ai/pause")
+    def ai_pause(body: PauseBody):
+        return svc.pause_ai(body.paused)
+
     @app.post("/recording")
     def rec_start(body: StartBody):
         try:
-            return svc.start_recording(body.title, body.mode, body.device_id, body.capture_system)
+            return svc.start_recording(body.title, body.mode, body.device_id, body.capture_system, body.template)
         except Exception as e:
             fail(e, 409 if "already" in str(e) else 400)
 
@@ -136,6 +158,15 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
             return svc.pause(body.paused)
         except RuntimeError as e:
             fail(e, 409)
+
+    @app.post("/recording/microphone")
+    def rec_mic(body: TestBody):
+        try:
+            return svc.switch_mic(body.device_id)
+        except RuntimeError as e:
+            fail(e, 409)
+        except Exception as e:
+            fail(e)
 
     @app.post("/recording/bookmarks")
     def rec_bookmark(body: BookmarkBody):
@@ -153,8 +184,8 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
 
     # --- meetings ---------------------------------------------------------------
     @app.get("/meetings")
-    def meetings(q: str = "", filter: str = "all"):
-        rows = svc.db.list_meetings(q, filter)
+    def meetings(q: str = "", filter: str = "all", people: str = "", match: Literal["any", "all"] = "any"):
+        rows = svc.db.list_meetings(q, filter, people.split(",") if people else None, match)
         for r in rows:
             r["progress"] = svc.progress.get(r["id"])
         return rows
@@ -163,6 +194,7 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
         d = svc.db.meeting_detail(mid)
         if not d:
             raise HTTPException(404, "meeting not found")
+        clean_saved_report(d)
         d["progress"] = svc.progress.get(mid)
         d["has_audio"] = svc.playback_path(mid) is not None
         return d
@@ -187,10 +219,47 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
         return {"ok": True}
 
     @app.post("/meetings/{mid}/reprocess")
-    def reprocess(mid: str):
+    def reprocess(mid: str, body: ReprocessBody | None = None):
         detail_or_404(mid)
-        svc.enqueue(mid)
+        try:
+            svc.reprocess(mid, body.template if body else None)
+        except ValueError as e:
+            fail(e)
         return {"ok": True}
+
+    @app.get("/ollama/models")
+    def list_ollama_models():
+        from .engines.base import EngineError
+        from .engines.report import ollama_models
+
+        try:
+            return {"models": ollama_models(svc.settings.get("local", "ollama_url")),
+                    "current": svc.settings.get("local", "ollama_model")}
+        except EngineError as e:
+            fail(e, 503)
+
+    @app.get("/templates")
+    def templates():
+        return {"templates": svc.templates(), "custom_folder": str(svc.templates_dir)}
+
+    @app.post("/meetings/import")
+    async def import_audio(request: Request, filename: str, title: str | None = None, template: str | None = None,
+                           mode: Literal["online", "in_person"] = "in_person"):
+        """Body = the raw file bytes (streamed to disk, so large files are fine)."""
+        fd, tmp = tempfile.mkstemp(prefix="notetaker-import-", suffix=Path(filename).suffix)
+        size = 0
+        with os.fdopen(fd, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_IMPORT_BYTES:
+                    f.close()
+                    Path(tmp).unlink(missing_ok=True)
+                    fail(ValueError("The file is larger than 2 GB."), 413)
+                f.write(chunk)
+        try:
+            return await asyncio.to_thread(svc.import_audio, Path(tmp), filename, title, template, mode)
+        except ValueError as e:
+            fail(e)
 
     @app.get("/meetings/{mid}/audio")
     def audio(mid: str):

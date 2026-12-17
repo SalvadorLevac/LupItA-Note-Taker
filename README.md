@@ -22,13 +22,44 @@ scripts/             Windows build script
    5. Everything is saved in SQLite with full-text search.
 4. **Edit the results.** You can name speakers (tick "Remember voice" to save their voice profile), change action-item owners, mark items done, and export.
 
-You choose each AI engine in **Settings → AI engines**, and each one can be set to Local or Cloud.
+You choose each AI engine in **Settings → AI engines**, and each one can be set to Local or Cloud. For the cloud report, the provider can be Claude, OpenAI, Groq, OpenRouter or any OpenAI-compatible endpoint (LM Studio, vLLM and others).
+
+### More features
+
+- **Summary templates.** Pick a template when you start a meeting, import a file, or re-run the AI. Each one adds sections to the report:
+  - *Daily standup*: Yesterday, Today, Blockers.
+  - *Project sync*: milestones, risks and more.
+  - *Sprint retrospective*: what to start, stop and continue.
+  - *Client call*: goals, deliverables, terms and concerns.
+  - *EOS Level 10 Meeting*: the full L10 agenda.
+
+  To add your own, put JSON files in `%LOCALAPPDATA%\NoteTaker\templates\` (see `services/ai/notetaker_ai/templates/` for the format).
+- **Import audio.** In the Library, **Import audio…** turns an existing recording (mp3, m4a, wav, mp4, …) into a meeting with transcript, speakers and report. Formats other than WAV need ffmpeg.
+- **Change microphone mid-meeting.** Pick another mic during a recording and it keeps going. If a USB or Bluetooth mic is unplugged, NoteTaker switches to the Windows default mic within about 3 s and tells you.
+- **Cleaner audio.** Quiet microphones are brought to a steady speech level before transcription. A soft limiter handles loud peaks instead of turning the whole recording down. Whisper's voice detection uses tuned settings so silence is not turned into made-up text.
+- **Listen to unknown voices.** Each unnamed speaker gets three "Listen (5 s)" buttons, taken from their clearest moments, so you can hear who it is before typing a name.
+- **Pause / Resume AI.** The button under "AI engines" in the side menu pauses transcription and report writing to free up your computer, and resumes where it stopped. Recording keeps capturing audio while the AI is paused.
+- **Meeting language.** Under Settings → AI engines: English (default), Spanish, French or Detect automatically. The report is written in the meeting's language. Languages other than English use the multilingual Whisper model.
+- **Filter by speakers.** In the Library, pick one or more people. "Any of them" shows meetings with at least one of them; "All of them" shows meetings where they all spoke.
+- **EOS Level 10 Meeting template.** Covers Segue, Scorecard, Rock review, Headlines, To-do review, IDS, Cascading messages and Meeting rating. New to-dos appear as action items, and IDS solutions as decisions.
+- **Richer reports.** Reports were tuned after comparing with Fellow on a real meeting:
+  - each topic has timestamped detail points with names, numbers and status;
+  - key facts are in bold;
+  - decisions are marked decided or pending;
+  - action items are limited to real commitments;
+  - unclear words are flagged "(?)".
+- **Custom vocabulary and accuracy.** Under Settings → AI engines:
+  - list your names and jargon (SKU, ISO 9001, EOS…) so the transcript and the report spell them right;
+  - choose Fast, Balanced or Most accurate (`large-v3-turbo`, best on an NVIDIA GPU).
+
+  Sentences split across speakers ("Speaker 4: we") are re-joined automatically.
+- **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
 
 ## Run it on Windows (development)
 
 Prerequisites: Python 3.11, Node 20+, Rust (stable, MSVC), and the Microsoft C++ Build Tools. Two optional extras:
 
-- [Ollama](https://ollama.com) for local reports. After installing it, run `ollama pull llama3.1:8b`.
+- [Ollama](https://ollama.com) for local reports. After installing it, run `ollama pull qwen3:8b`.
 - ffmpeg on your PATH, so recordings are compressed to Opus (otherwise WAV is kept).
 
 ```powershell
@@ -76,12 +107,16 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 16 tests cover:
+The 58 tests cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
 - search and filters, exports, the WebSocket live transcript and API auth;
-- report failure handling, report JSON parsing and owner mapping.
+- report failure handling, report JSON parsing and owner mapping;
+- templates (including custom ones), report providers, reasoning removal and retries;
+- switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database;
+- voice samples, pausing and resuming AI (including mid-processing), meeting languages, the speaker filter and the EOS template;
+- falling back to the CPU when GPU libraries are missing, and processing without a Hugging Face token.
 
 ## Where data lives
 
@@ -93,9 +128,22 @@ The 16 tests cover:
 
 The service listens on `127.0.0.1` only and requires a random token that the app generates at each launch.
 
+## Credits
+
+Several of these features are adapted from [Meetily](https://github.com/Zackriya-Solutions/meetily) (MIT License, © 2024 Zackriya Solutions):
+
+- the summary template format and sections;
+- the provider list;
+- the reasoning-removal and prompt rules;
+- the voice-detection settings;
+- the microphone loudness and limiting approach;
+- the device-disconnect fallback and audio import.
+
+They were re-implemented in Python for this project.
+
 ## Known limits of this MVP
 
-- The live preview always runs locally, and the microphone can't be changed during a recording (stop first).
+- The live preview always runs locally.
 - "Noise suppression" is a high-pass filter for rumble and hum; a neural denoiser (e.g. RNNoise) is a planned upgrade.
 - Speaker labels in the live preview are "You/Others/Live"; real names appear after Stop.
 - Exports open in your default browser, which downloads the file.

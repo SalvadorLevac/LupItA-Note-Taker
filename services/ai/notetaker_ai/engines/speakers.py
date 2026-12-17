@@ -21,6 +21,16 @@ def _torch_device(device: str):
     return torch.device("cpu")
 
 
+def free_torch_memory() -> None:
+    import gc
+    import sys
+
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 class PyannoteDiarizer:
     """pyannote.audio pipeline (open-source Community-1 by default). Needs a free Hugging Face token
     and accepting the model's terms on huggingface.co once."""
@@ -35,6 +45,10 @@ class PyannoteDiarizer:
         self.device = device
 
     def _pipeline(self):
+        if not self.hf_token:
+            raise EngineError("Speaker recognition is not set up yet: add a free Hugging Face token in Settings "
+                              f"and accept the terms for {self.model} on huggingface.co. Until then speakers are "
+                              "separated by microphone vs. system audio only.")
         try:
             from pyannote.audio import Pipeline
         except ImportError as e:
@@ -43,9 +57,17 @@ class PyannoteDiarizer:
         with self._lock:
             if self.model not in self._cache:
                 try:
-                    p = Pipeline.from_pretrained(self.model, token=self.hf_token)
-                except TypeError:  # pyannote 3.x uses use_auth_token
-                    p = Pipeline.from_pretrained(self.model, use_auth_token=self.hf_token)
+                    try:
+                        p = Pipeline.from_pretrained(self.model, token=self.hf_token)
+                    except TypeError:  # pyannote 3.x uses use_auth_token
+                        p = Pipeline.from_pretrained(self.model, use_auth_token=self.hf_token)
+                except Exception as e:
+                    msg = str(e)
+                    if "401" in msg or "403" in msg or "gated" in msg.lower() or "restricted" in msg.lower():
+                        raise EngineError(f"Hugging Face refused access to {self.model}. Open "
+                                          f"https://huggingface.co/{self.model}, accept the terms while signed in, "
+                                          "and check the token in Settings.") from e
+                    raise EngineError(f"Could not load the speaker model {self.model}: {msg[:200]}") from e
                 if p is None:
                     raise EngineError("Could not load the diarization model. Add a Hugging Face token in Settings "
                                       f"and accept the terms for {self.model} on huggingface.co.")
@@ -53,10 +75,16 @@ class PyannoteDiarizer:
                 self._cache[self.model] = p
             return self._cache[self.model]
 
+    def release(self) -> None:
+        """Unload the pipeline so the report AI can use the GPU memory."""
+        with self._lock:
+            self._cache.pop(self.model, None)
+        free_torch_memory()
+
     def diarize(self, audio: np.ndarray, *, num_speakers: int | None = None) -> Diarization:
+        pipeline = self._pipeline()  # checks the token first, before loading PyTorch
         import torch
 
-        pipeline = self._pipeline()
         kwargs = {"num_speakers": num_speakers} if num_speakers else {}
         out = pipeline({"waveform": torch.from_numpy(audio[None, :].astype(np.float32)), "sample_rate": SR}, **kwargs)
         annotation = getattr(out, "speaker_diarization", out)  # 4.x returns an object, 3.x an Annotation
@@ -94,6 +122,11 @@ class VoiceEmbedder:
                 self._cache[self.model] = inf
             return self._cache[self.model]
 
+    def release(self) -> None:
+        with self._lock:
+            self._cache.pop(self.model, None)
+        free_torch_memory()
+
     def embed(self, audio: np.ndarray) -> np.ndarray | None:
         if len(audio) < SR:  # under 1 s of speech is not reliable
             return None
@@ -113,8 +146,8 @@ class DeepgramDiarizer:
 
     name = "cloud-deepgram"
 
-    def __init__(self, api_key: str | None, model: str = "nova-3"):
-        self.stt = DeepgramSTT(api_key, model, diarize=True)
+    def __init__(self, api_key: str | None, model: str = "nova-3", language: str = "en"):
+        self.stt = DeepgramSTT(api_key, model, diarize=True, language=language)
 
     def diarize(self, audio: np.ndarray, *, num_speakers: int | None = None) -> Diarization:
         words = self.stt.transcribe(audio).words

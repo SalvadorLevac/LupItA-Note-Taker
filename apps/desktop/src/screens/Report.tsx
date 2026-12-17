@@ -3,8 +3,26 @@ import { api, fmt, SPEAKER_COLORS, type MeetingDetail, type Speaker } from "../a
 import type { Route } from "../App";
 import { PauseIcon, PlayIcon } from "../components/Icons";
 import { useLive } from "../live";
+import TemplatePicker, { useTemplates } from "../components/TemplatePicker";
+
+/** Renders **key facts** from the report in bold (and nothing else: no HTML is interpreted). */
+function Rich({ text }: { text: string }) {
+  const parts = text.split(/\*\*(.+?)\*\*/g);
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <strong key={i}>{p}</strong> : <span key={i}>{p}</span>))}</>;
+}
+
+function SectionBody({ text }: { text: string }) {
+  const lines = text.split("\n").filter((l) => l.trim());
+  const bullets = lines.filter((l) => l.startsWith("- "));
+  if (bullets.length && bullets.length === lines.length) {
+    return <ul style={{ margin: 0, paddingLeft: 20 }}>{bullets.map((b, i) => <li key={i}><Rich text={b.slice(2)} /></li>)}</ul>;
+  }
+  return <>{lines.map((l, i) => <p key={i} style={{ margin: 0 }}><Rich text={l} /></p>)}</>;
+}
 
 type Tab = "summary" | "actions" | "decisions" | "topics";
+
+const LANG_NAMES: Record<string, string> = { en: "English", es: "Spanish", fr: "French", de: "German", it: "Italian", pt: "Portuguese" };
 
 async function openExternal(url: string) {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
@@ -27,9 +45,16 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const audio = useRef<HTMLAudioElement>(null);
+  const [rerunTemplate, setRerunTemplate] = useState<string | null>(null);
+  const [openTopics, setOpenTopics] = useState<Set<string> | null>(null); // null = default (first topic open)
+  const sampleTimer = useRef<number | null>(null);
+  const [sampling, setSampling] = useState<string | null>(null); // "<speakerId>:<ms>" while a sample plays
+  const templates = useTemplates();
 
   const load = useCallback(() => api.meeting(id).then(setD).catch((e) => setErr(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
+  const topicKey = d?.topics.map((t) => t.id).join(",") ?? "";
+  useEffect(() => { setOpenTopics(null); }, [topicKey]); // new report (e.g. after Re-run AI): first topic open again
   useLive((e) => {
     if ((e.type === "meeting_updated" || e.type === "progress") && e.meeting_id === id) load();
   }, [id, load]);
@@ -46,7 +71,35 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
 
   const m = d.meeting;
   const total = dur || m.duration_ms / 1000 || 1;
+  /** Play 5 seconds from a moment where an unknown speaker talks, so the user can recognize the voice. */
+  const playSample = (speakerId: string, ms: number) => {
+    const a = audio.current;
+    if (!a) return;
+    if (sampleTimer.current) window.clearTimeout(sampleTimer.current);
+    a.currentTime = ms / 1000;
+    setPos(ms / 1000);
+    setSampling(`${speakerId}:${ms}`);
+    a.play().catch(() => setSampling(null));
+    sampleTimer.current = window.setTimeout(() => {
+      a.pause();
+      setSampling(null);
+      sampleTimer.current = null;
+    }, 5000);
+  };
+
+  const stopSample = () => {
+    if (sampleTimer.current) window.clearTimeout(sampleTimer.current);
+    sampleTimer.current = null;
+    audio.current?.pause();
+    setSampling(null);
+  };
+
   const seek = (ms: number | null) => {
+    if (sampleTimer.current) {
+      window.clearTimeout(sampleTimer.current);
+      sampleTimer.current = null;
+      setSampling(null);
+    }
     if (ms == null || !audio.current) return;
     audio.current.currentTime = ms / 1000;
     setPos(ms / 1000);
@@ -73,14 +126,22 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
           </h1>
           <span className="muted">
             {new Date(m.started_at * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
-            {" · "}{m.type === "in_person" ? "In-person" : "Online"} meeting · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
+            {" · "}{m.source === "imported" ? "Imported recording" : `${m.type === "in_person" ? "In-person" : "Online"} meeting`}
+            {" · "}{templates.find((t) => t.id === (m.template ?? "standard_meeting"))?.name ?? "Standard meeting"}
+            {m.language && m.language !== "en" ? ` · ${LANG_NAMES[m.language] ?? m.language.toUpperCase()}` : ""} · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
           </span>
         </div>
         <div className="row" style={{ position: "relative" }}>
-          {(m.status === "ready" || m.status === "error") && <button className="btn" onClick={() => api.reprocess(id).then(load)}>Re-run AI</button>}
-          <button className="btn" onClick={() => setExportOpen(!exportOpen)} disabled={processing}>Export ▾</button>
+          {(m.status === "ready" || m.status === "error") && (
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <TemplatePicker value={rerunTemplate ?? m.template ?? "standard_meeting"} onChange={setRerunTemplate} label="Template" />
+              <button className="btn" onClick={() => api.reprocess(id, rerunTemplate ?? m.template ?? undefined).then(load)}
+                title="Transcribe, identify speakers and write the report again">Re-run AI</button>
+            </div>
+          )}
+          <button className="btn" onClick={() => setExportOpen(!exportOpen)} disabled={processing} style={{ alignSelf: "flex-end" }}>Export ▾</button>
           {exportOpen && (
-            <div className="card col" style={{ position: "absolute", right: 0, top: 48, zIndex: 5, padding: 6, gap: 0, boxShadow: "0 8px 24px rgba(0,0,0,.12)" }}>
+            <div className="card col" style={{ position: "absolute", right: 0, top: "100%", marginTop: 6, zIndex: 5, padding: 6, gap: 0, boxShadow: "0 8px 24px rgba(0,0,0,.12)" }}>
               {([["pdf", "PDF"], ["docx", "Word (.docx)"], ["md", "Markdown (.md)"]] as const).map(([f, l]) => (
                 <button key={f} className="btn" style={{ border: 0, textAlign: "left" }}
                   onClick={() => { openExternal(api.exportUrl(id, f)); setExportOpen(false); setToast(`Exporting ${l}…`); }}>{l}</button>
@@ -95,7 +156,13 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
       </header>
 
       {toast && <div className="banner" role="status" onClick={() => setToast(null)}>{toast}</div>}
-      {processing && <div className="banner">{d.progress ?? "Queued"}… The refined transcript, speakers and report will appear here when ready.</div>}
+      {processing && d.progress === "Paused" && (
+        <div className="banner row between">
+          <span>AI is paused. This meeting will continue processing when you resume.</span>
+          <button className="btn small" onClick={() => api.pauseAI(false).then(load)}>▶ Resume AI</button>
+        </div>
+      )}
+      {processing && d.progress !== "Paused" && <div className="banner">{d.progress ?? "Queued"}… The refined transcript, speakers and report will appear here when ready.</div>}
       {m.error && <div className="banner warn">{m.error}</div>}
 
       {d.has_audio && (
@@ -135,8 +202,14 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
 
           {tab === "summary" && (
             <div className="col" style={{ gap: 12, fontSize: 15, lineHeight: 1.6 }}>
-              {d.summary ? d.summary.text.split(/\n\s*\n/).map((p, i) => <p key={i} style={{ margin: 0 }}>{p}</p>)
+              {d.summary ? d.summary.text.split(/\n\s*\n/).map((p, i) => <p key={i} style={{ margin: 0 }}><Rich text={p} /></p>)
                 : <p className="muted" style={{ margin: 0 }}>{processing ? "The summary is being written…" : "No summary yet."}</p>}
+              {d.summary?.sections?.map((sec) => (
+                <div key={sec.title} className="col" style={{ gap: 6, marginTop: 6 }}>
+                  <h2>{sec.title}</h2>
+                  <SectionBody text={sec.content} />
+                </div>
+              ))}
               {d.bookmarks.length > 0 && (
                 <div className="col" style={{ marginTop: 8 }}>
                   <h2>Your bookmarks</h2>
@@ -174,23 +247,57 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
             <ol className="col" style={{ margin: 0, paddingLeft: 20, gap: 12, fontSize: 15 }}>
               {d.decisions.length === 0 && <span className="muted">No decisions recorded.</span>}
               {d.decisions.map((x) => (
-                <li key={x.id}>{x.text} {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>▶ {fmt(x.source_ms)}</button>}</li>
+                <li key={x.id}>
+                  {x.status === "pending" && <span className="badge warn" style={{ marginRight: 8 }}>Pending</span>}
+                  <Rich text={x.text} />{" "}
+                  {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>▶ {fmt(x.source_ms)}</button>}
+                </li>
               ))}
             </ol>
           )}
 
           {tab === "topics" && (
-            <div className="col" style={{ gap: 14 }}>
+            <div className="col" style={{ gap: 4 }}>
               {d.topics.length === 0 && <span className="muted">No topics yet.</span>}
-              {d.topics.map((t) => (
-                <div key={t.id} className="col">
-                  <div className="row between">
-                    <button className="ts" style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)" }} onClick={() => seek(t.start_ms)}>{t.name}</button>
-                    <span className="small muted" style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(t.start_ms)} – {fmt(t.end_ms)}</span>
+              {d.topics.map((t, idx) => {
+                const isOpen = openTopics ? openTopics.has(t.id) : idx === 0; // first topic open by default
+                const toggle = () => {
+                  const next = new Set(openTopics ?? (d.topics[0] ? [d.topics[0].id] : []));
+                  if (isOpen) next.delete(t.id);
+                  else next.add(t.id);
+                  setOpenTopics(next);
+                };
+                return (
+                  <div key={t.id} className="col" style={{ gap: 0 }}>
+                    <button className="topic-head" aria-expanded={isOpen} onClick={toggle}>
+                      <span>{t.name}</span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                        strokeLinecap="round" aria-hidden="true" style={{ transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }}>
+                        <path d="M9 6l6 6-6 6" />
+                      </svg>
+                    </button>
+                    {isOpen && t.summary && <p className="topic-summary"><Rich text={t.summary} /></p>}
+                    {isOpen && (t.points?.length ? (
+                      <ul className="topic-points">
+                        {t.points.map((p, i) => (
+                          <li key={i}>
+                            <Rich text={p.text} />
+                            {p.source_ms != null && " "}
+                            {p.source_ms != null && (
+                              <button className="ts topic-ts" onClick={() => seek(p.source_ms)}
+                                aria-label={`Play from ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : !t.summary && (
+                      <div className="small muted" style={{ padding: "2px 0 10px 4px" }}>
+                        <button className="ts topic-ts" onClick={() => seek(t.start_ms)}>{fmt(t.start_ms)}</button> – {fmt(t.end_ms)}
+                      </div>
+                    ))}
                   </div>
-                  <div className="share"><div style={{ width: `${Math.min(100, (((t.end_ms ?? 0) - (t.start_ms ?? 0)) / 1000 / total) * 100)}%` }} /></div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -212,6 +319,21 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                   <input type="checkbox" checked={!!s.remember} disabled={!s.has_voice}
                     onChange={(e) => api.updateSpeaker(s.id, { remember: e.target.checked }).then(load)} />Remember voice
                 </label>
+                {!s.name && d.has_audio && s.samples_ms?.length > 0 && (
+                  <div className="row small" style={{ flex: "1 1 100%", gap: 6, paddingLeft: 22 }}>
+                    <span className="muted">Listen (5 s):</span>
+                    {s.samples_ms.map((ms) => {
+                      const on = sampling === `${s.id}:${ms}`;
+                      return (
+                        <button key={ms} className="btn small" aria-label={`Play 5 seconds of ${s.label} from ${fmt(ms)}`}
+                          style={on ? { background: "#E6F4F1", borderColor: "#0F766E", color: "#0B5A54" } : undefined}
+                          onClick={() => (on ? stopSample() : playSample(s.id, ms))}>
+                          {on ? "♪" : "▶"} {fmt(ms)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ))}
           </section>

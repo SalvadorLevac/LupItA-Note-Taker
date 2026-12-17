@@ -1,0 +1,26 @@
+{
+  "name": "Project sync",
+  "description": "Weekly or bi-weekly project status: milestones, progress and risks.",
+  "sections": [
+    {
+      "title": "Milestones & status",
+      "instruction": "Each milestone mentioned with its status (on track, at risk, late, done) and expected date if said.",
+      "format": "list"
+    },
+    {
+      "title": "Progress since last sync",
+      "instruction": "A short paragraph on what moved forward since the previous meeting.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Risks & mitigations",
+      "instruction": "Risks raised, their impact if stated, the mitigation and owner if stated.",
+      "format": "list"
+    },
+    {
+      "title": "Documents & links mentioned",
+      "instruction": "Documents, tickets, designs or links people referred to.",
+      "format": "list"
+    }
+  ]
+}

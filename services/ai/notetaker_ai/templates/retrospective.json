@@ -1,0 +1,26 @@
+{
+  "name": "Sprint retrospective",
+  "description": "What to start, stop and continue, for continuous improvement.",
+  "sections": [
+    {
+      "title": "Start doing",
+      "instruction": "New practices or experiments the team wants to try.",
+      "format": "list"
+    },
+    {
+      "title": "Stop doing",
+      "instruction": "Practices the team wants to stop.",
+      "format": "list"
+    },
+    {
+      "title": "Continue doing",
+      "instruction": "Practices that worked and should continue.",
+      "format": "list"
+    },
+    {
+      "title": "Notes & votes",
+      "instruction": "Top-voted items and any other notable points.",
+      "format": "paragraph"
+    }
+  ]
+}
