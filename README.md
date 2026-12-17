@@ -2,12 +2,24 @@
 
 NoteTaker is a Windows desktop app. It records a meeting, shows a rough live transcript, and then builds a refined transcript with speaker names and timestamps. It also writes a report with **Summary, Action items (with suggested owners), Decisions and Topics**. You can listen back with a mini player, rename voices (which are recognized in later meetings), and export to PDF, Word or Markdown.
 
-This is the single-user MVP (milestones 1–5 of the design doc). Team sharing and integrations come next; the data model is already prepared for them.
+This is the single-user MVP. Team sharing and integrations come next; the data model is already prepared for them.
+
+**Quick start:** download the installer from **Releases** and follow [Install on Windows](#install-on-windows).
+
+### System requirements
+
+- Windows 10 or 11, 64-bit.
+- 8 GB RAM minimum; 16 GB recommended for local reports with Ollama.
+- About 6 GB of free disk space for the AI engine and models, plus about 5–9 GB for a local report model.
+- Optional: an NVIDIA graphics card with a recent driver (CUDA 12.6 or newer) makes transcription and speaker recognition several times faster.
+
+### Repository layout
 
 ```
-apps/desktop/        Tauri 2 shell (Rust) + React/TypeScript UI
-services/ai/         Python AI service: audio capture, AI engines, pipeline, exports, local API
-scripts/             Windows build script
+apps/desktop/        Tauri 2 shell (Rust): installs and starts the AI engine; React/TypeScript UI
+services/ai/         Python AI service: audio capture, AI engines, pipeline, exports, local API, setup endpoints
+scripts/             prepare-bundle.ps1 (uv, service package, dependency locks) and build-windows.ps1
+.github/workflows/   Windows build and test: tests, engine install smoke test, installer
 ```
 
 ## How it works
@@ -50,7 +62,7 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
   - unclear words are flagged "(?)".
 - **Custom vocabulary and accuracy.** Under Settings → AI engines:
   - list your names and jargon (SKU, ISO 9001, EOS…) so the transcript and the report spell them right;
-  - choose Fast, Balanced or Most accurate (`large-v3-turbo`, best on an NVIDIA GPU).
+  - choose Fast, Balanced, Accurate (`large-v3-turbo`) or Maximum (`large-v3`); the last two are best on an NVIDIA GPU.
 
   Sentences split across speakers ("Speaker 4: we") are re-joined automatically.
 - **Sturdier reports.** Reasoning blocks from local "thinking" models are removed, text inside the transcript is never followed as an instruction, a failed request is retried once, and long meetings are split with a little overlap for context.
@@ -89,12 +101,12 @@ $env:NOTETAKER_TOKEN="dev"; .\.venv\Scripts\python -m notetaker_ai --port 8765
 
 # 2) Desktop app (second terminal)
 cd apps\desktop
-npm install
+npm.cmd install
 $env:NOTETAKER_DEV_URL="http://127.0.0.1:8765"; $env:NOTETAKER_DEV_TOKEN="dev"; npx tauri dev
 # or only the UI in a browser: $env:VITE_API_TOKEN="dev"; npm.cmd run dev  → http://localhost:1420
 ```
 
-The setup screens appear on first start in development too. Press **Skip setup** if you have already set things up.
+Use `npm.cmd` rather than `npm` if PowerShell's execution policy blocks `npm.ps1`. The setup screens appear on first start in development too. Press **Skip setup** if you have already set things up.
 
 ## Build the installer
 
@@ -125,7 +137,7 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 58 tests cover:
+The 70 tests run on Linux and on Windows (in GitHub Actions). They never touch your real Windows Credential Manager. They cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
@@ -134,7 +146,8 @@ The 58 tests cover:
 - templates (including custom ones), report providers, reasoning removal and retries;
 - switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database;
 - voice samples, pausing and resuming AI (including mid-processing), meeting languages, the speaker filter and the EOS template;
-- falling back to the CPU when GPU libraries are missing, and processing without a Hugging Face token.
+- falling back to the CPU when GPU libraries are missing, and processing without a Hugging Face token;
+- first-run setup: hardware recommendations, model downloads and their errors, the Hugging Face token check, and Ollama status and model download.
 
 ## Where data lives
 
@@ -158,7 +171,7 @@ Several of these features are adapted from [Meetily](https://github.com/Zackriya
 - the microphone loudness and limiting approach;
 - the device-disconnect fallback and audio import.
 
-They were re-implemented in Python for this project.
+They were re-implemented in Python for this project. Meetily's license notice is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Known limits of this MVP
 
@@ -166,4 +179,6 @@ They were re-implemented in Python for this project.
 - "Noise suppression" is a high-pass filter for rumble and hum; a neural denoiser (e.g. RNNoise) is a planned upgrade.
 - Speaker labels in the live preview are "You/Others/Live"; real names appear after Stop.
 - Exports open in your default browser, which downloads the file.
-- English only.
+- Meeting languages: English, Spanish and French (or automatic detection). The app's own screens are in English.
+- The installer is not code-signed yet.
+- The repository has no license file yet, so by default all rights are reserved by the owner.
