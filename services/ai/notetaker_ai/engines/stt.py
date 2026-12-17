@@ -27,10 +27,12 @@ def register_nvidia_dlls() -> None:
     if sys.platform != "win32":
         return
     for base in map(Path, sys.path):
+        # PyTorch's CUDA wheels ship cuBLAS/cuDNN in torch/lib: usable by faster-whisper too
+        dirs = [base / "torch" / "lib"] if (base / "torch" / "lib").is_dir() else []
         nvidia = base / "nvidia"
-        if not nvidia.is_dir():
-            continue
-        for bin_dir in nvidia.glob("*/bin"):
+        if nvidia.is_dir():
+            dirs += list(nvidia.glob("*/bin"))
+        for bin_dir in dirs:
             try:
                 os.add_dll_directory(str(bin_dir))
             except (OSError, AttributeError):

@@ -1,0 +1,87 @@
+name: Windows build and test
+
+on:
+  push:
+    branches: [main, "feature/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-tests:
+    name: Python tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -e "services/ai[test]"
+      - run: cd services/ai && python -m pytest -q
+
+  windows:
+    name: Build installer + smoke test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm, cache-dependency-path: apps/desktop/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/desktop/src-tauri }
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Prepare bundle (uv, service wheel, Windows locks)
+        shell: pwsh
+        run: ./scripts/prepare-bundle.ps1
+
+      - name: Smoke test - install the AI engine exactly like the first-run setup (CPU variant)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $svc = "apps/desktop/src-tauri/ai-service"
+          $uv = "apps/desktop/src-tauri/bin/uv.exe"
+          $rt = Join-Path $env:RUNNER_TEMP "nt-runtime"
+          $env:UV_PYTHON_INSTALL_DIR = "$rt\python"; $env:UV_CACHE_DIR = "$rt\cache"; $env:UV_NO_CONFIG = "1"; $env:UV_LINK_MODE = "copy"
+          & $uv python install 3.11; if ($LASTEXITCODE) { throw "python" }
+          & $uv venv --allow-existing --python 3.11 "$rt\venv"; if ($LASTEXITCODE) { throw "venv" }
+          $py = "$rt\venv\Scripts\python.exe"
+          & $uv pip install --python $py --torch-backend cpu -r "$svc/runtime/requirements-cpu.lock"; if ($LASTEXITCODE) { throw "deps" }
+          $wheel = (Get-ChildItem "$svc/*.whl")[0].FullName
+          & $uv pip install --python $py --no-deps --reinstall $wheel; if ($LASTEXITCODE) { throw "wheel" }
+          & $py -c "import notetaker_ai, faster_whisper, torch, pyannote.audio, pyaudiowpatch; print('AI engine OK, torch', torch.__version__)"
+          if ($LASTEXITCODE) { throw "imports" }
+          # start the service the way the desktop app does and check it answers
+          $env:NOTETAKER_TOKEN = "ci"; $env:NOTETAKER_DATA_DIR = "$rt\data"
+          $p = Start-Process -FilePath $py -ArgumentList "-m","notetaker_ai","--port","8799" -PassThru -NoNewWindow
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            try { $h = Invoke-RestMethod "http://127.0.0.1:8799/health"; if ($h.ok) { $ok = $true; break } } catch {}
+          }
+          if (-not $ok) { throw "service did not start" }
+          $sys = Invoke-RestMethod "http://127.0.0.1:8799/setup/system" -Headers @{ "X-NoteTaker-Token" = "ci" }
+          Write-Host "System check:" ($sys | ConvertTo-Json -Compress)
+          $dev = Invoke-RestMethod "http://127.0.0.1:8799/devices" -Headers @{ "X-NoteTaker-Token" = "ci" }
+          Write-Host "Audio backend answered:" ($dev | ConvertTo-Json -Compress)
+          Stop-Process -Id $p.Id -Force
+          # run the test suite on Windows inside the same environment
+          & $uv pip install --python $py pytest; if ($LASTEXITCODE) { throw "pytest install" }
+          Push-Location services/ai; & $py -m pytest -q; $code = $LASTEXITCODE; Pop-Location
+          if ($code) { throw "tests failed on Windows" }
+
+      - name: Build installer
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoteTaker-installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe

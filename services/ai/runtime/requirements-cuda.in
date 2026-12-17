@@ -1,0 +1,4 @@
+-r requirements.in
+# CUDA 12 runtime for faster-whisper (ctranslate2) on NVIDIA GPUs
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10

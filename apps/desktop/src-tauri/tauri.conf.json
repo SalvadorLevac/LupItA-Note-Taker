@@ -41,7 +41,8 @@
       }
     },
     "resources": {
-      "../../../services/ai/dist/notetaker-ai/": "ai-service/"
+      "bin/": "bin/",
+      "ai-service/": "ai-service/"
     }
   },
   "plugins": {

@@ -66,6 +66,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "accuracy": "balanced",           # fast | balanced | accurate (large-v3-turbo) | maximum (large-v3), GPU advised
         "vocabulary": [],                 # names and terms to spell correctly, e.g. ["SKU", "ISO 9001", "EOS"]
     },
+    "setup": {
+        "completed": False,               # the desktop app shows its setup screen until this is true
+    },
     "voices": {
         "match_threshold": 0.6,      # cosine similarity needed to auto-recognize a voice
     },
@@ -119,10 +122,17 @@ class Settings:
         return self.all()
 
     # --- secrets -----------------------------------------------------------
+    @staticmethod
+    def _use_keychain() -> bool:
+        # tests set NOTETAKER_SECRETS=file so they never touch the real Windows Credential Manager
+        return os.environ.get("NOTETAKER_SECRETS", "keychain") != "file"
+
     def secret(self, name: str) -> str | None:
         env = os.environ.get(name.upper())
         if env:
             return env
+        if not self._use_keychain():
+            return self._file_secrets().get(name)
         try:
             import keyring
 
@@ -131,6 +141,9 @@ class Settings:
             return self._file_secrets().get(name)
 
     def set_secret(self, name: str, value: str | None) -> None:
+        if not self._use_keychain():
+            self._write_file_secret(name, value)
+            return
         try:
             import keyring
 
@@ -143,13 +156,15 @@ class Settings:
                     pass
             return
         except Exception:
-            secrets = self._file_secrets()
-            if value:
-                secrets[name] = value
-            else:
-                secrets.pop(name, None)
-            p = self.path.with_name("secrets.json")
-            p.write_text(json.dumps(secrets), "utf-8")
+            self._write_file_secret(name, value)
+
+    def _write_file_secret(self, name: str, value: str | None) -> None:
+        secrets = self._file_secrets()
+        if value:
+            secrets[name] = value
+        else:
+            secrets.pop(name, None)
+        self.path.with_name("secrets.json").write_text(json.dumps(secrets), "utf-8")
 
     def _file_secrets(self) -> dict:
         p = self.path.with_name("secrets.json")

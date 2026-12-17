@@ -47,6 +47,18 @@ class ReprocessBody(BaseModel):
     template: str | None = None
 
 
+class ModelsBody(BaseModel):
+    whisper_models: list[str] | None = None
+
+
+class TokenBody(BaseModel):
+    token: str
+
+
+class PullBody(BaseModel):
+    model: str
+
+
 class PauseBody(BaseModel):
     paused: bool
 
@@ -226,6 +238,48 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
         except ValueError as e:
             fail(e)
         return {"ok": True}
+
+    # --- first-run setup -----------------------------------------------------------
+    from . import setup as setup_mod
+
+    downloads = setup_mod.Downloads()
+    pull = setup_mod.OllamaPull()
+
+    @app.get("/setup/system")
+    def setup_system():
+        return setup_mod.system_info()
+
+    @app.post("/setup/models")
+    def setup_models(body: ModelsBody):
+        refine = getattr(svc.engines, "refine_model", lambda: svc.settings.get("local", "refine_model"))()
+        models = body.whisper_models or [svc.settings.get("local", "live_model"), refine]
+        return downloads.start(models, svc.settings.secret("huggingface_token"))
+
+    @app.get("/setup/models")
+    def setup_models_status():
+        return downloads.status()
+
+    @app.post("/setup/hf-token")
+    def setup_hf_token(body: TokenBody):
+        token = body.token.strip()
+        if not token:
+            fail(ValueError("Paste a token first."))
+        result = setup_mod.check_hf_token(token)
+        if result["ok"]:
+            svc.settings.set_secret("huggingface_token", token)
+        return result
+
+    @app.get("/ollama/status")
+    def ollama_status():
+        return setup_mod.ollama_status(svc.settings.get("local", "ollama_url"))
+
+    @app.post("/ollama/pull")
+    def ollama_pull(body: PullBody):
+        return pull.start(svc.settings.get("local", "ollama_url"), body.model)
+
+    @app.get("/ollama/pull")
+    def ollama_pull_status():
+        return pull.state
 
     @app.get("/ollama/models")
     def list_ollama_models():
