@@ -1,6 +1,7 @@
 """Post-meeting pipeline: refine transcript -> speakers -> voice recognition -> report -> save."""
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Callable
@@ -173,6 +174,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
         raise ValueError("meeting not found")
     db.update_meeting(meeting_id, status="processing", error=None)
     warnings: list[str] = []
+    if meeting.get("source") == "pasted":
+        return _process_pasted(db, engines, meeting, progress, templates_dir, checkpoint)
     try:
         progress("Loading audio")
         tracks = load_tracks(db, meeting_id)
@@ -243,24 +246,8 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
                              "confidence": score, "embedding": embeddings.get(key), "color_index": i})
 
         progress("Writing the report")
-        report, engine_name, model, rep = None, None, None, None
-        try:
-            rep = engines.report()
-            engine_name, model = rep.name, getattr(rep, "model", None)
-            template = get_template(meeting.get("template"), templates_dir)
-            if template is None:
-                warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
-                template = get_template(None, templates_dir)
-            report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint,
-                                     vocabulary=getattr(engines, "vocabulary", lambda: [])())
-        except EngineError as e:
-            warnings.append(f"Report not generated: {e}")
-        except Exception as e:  # bad JSON etc.
-            log.exception("report failed")
-            warnings.append(f"Report not generated: {e}")
-        finally:
-            if rep is not None:
-                release(rep)
+        report, engine_name, model = write_report(engines, meeting, segments, names, language, warnings,
+                                                  templates_dir, checkpoint)
 
         db.replace_results(meeting_id, speakers, segments, report, engine_name, model)
         db.update_meeting(meeting_id, status="ready", duration_ms=duration_ms or meeting["duration_ms"], language=language,
@@ -272,6 +259,74 @@ def process_meeting(db: DB, engines, meeting_id: str, progress: Progress = lambd
     except Exception as e:
         log.exception("processing failed")
         db.update_meeting(meeting_id, status="error", error=f"Processing failed: {e}")
+        raise
+
+
+def write_report(engines, meeting: dict, segments: list[dict], names: dict[str, str], language: str,
+                 warnings: list[str], templates_dir: Path | None, checkpoint) -> tuple[dict | None, str | None, str | None]:
+    """The report step, shared by recorded, imported and pasted meetings. Problems become warnings, never failures."""
+    report, engine_name, model, rep = None, None, None, None
+    try:
+        rep = engines.report()
+        engine_name, model = rep.name, getattr(rep, "model", None)
+        template = get_template(meeting.get("template"), templates_dir)
+        if template is None:
+            warnings.append(f"Template '{meeting.get('template')}' not found; used the standard meeting template.")
+            template = get_template(None, templates_dir)
+        report = generate_report(rep, segments, names, template, language=language, checkpoint=checkpoint,
+                                 vocabulary=getattr(engines, "vocabulary", lambda: [])())
+    except EngineError as e:
+        warnings.append(f"Report not generated: {e}")
+    except Exception as e:  # bad JSON etc.
+        log.exception("report failed")
+        warnings.append(f"Report not generated: {e}")
+    finally:
+        if rep is not None:
+            release(rep)
+    return report, engine_name, model
+
+
+PASTED_FILE = "pasted_transcript.json"
+
+
+def _process_pasted(db: DB, engines, meeting: dict, progress, templates_dir, checkpoint) -> None:
+    """A meeting made from pasted text: no audio steps, speakers come from the names in the text."""
+    from .transcript_text import detect_language
+
+    mid = meeting["id"]
+    try:
+        progress("Reading the transcript")
+        track = next((t for t in db.tracks(mid) if t["kind"] == "transcript"), None)
+        if not track or not Path(track["path"]).exists():
+            raise ValueError("The pasted transcript file is missing.")
+        data = json.loads(Path(track["path"]).read_text("utf-8"))
+        segments, order = data["segments"], data["speakers"]
+        warnings: list[str] = []
+        if data.get("estimated_times"):
+            warnings.append("The pasted text had no times, so times are estimated from its length.")
+        language = getattr(engines, "language", lambda: "en")()
+        if language == "auto":
+            language = detect_language(" ".join(s["text"] for s in segments[:200]))
+
+        speakers, names = [], {}
+        for i, name in enumerate(order):
+            key = f"spk{i}"
+            person = db.person_by_name(name) if name else None
+            names[key] = name
+            speakers.append({"key": key, "label": name, "person_id": person["id"] if person else None,
+                             "recognized": False, "confidence": None, "embedding": None, "color_index": i})
+
+        progress("Writing the report")
+        report, engine_name, model = write_report(engines, meeting, segments, names, language, warnings,
+                                                  templates_dir, checkpoint)
+        db.replace_results(mid, speakers, segments, report, engine_name, model)
+        duration = max((s["end_ms"] for s in segments), default=0) - min((s["start_ms"] for s in segments), default=0)
+        db.update_meeting(mid, status="ready", duration_ms=duration, language=language,
+                          error="\n".join(warnings) or None)
+        progress("Done")
+    except Exception as e:
+        log.exception("processing pasted transcript failed")
+        db.update_meeting(mid, status="error", error=f"Processing failed: {e}")
         raise
 
 

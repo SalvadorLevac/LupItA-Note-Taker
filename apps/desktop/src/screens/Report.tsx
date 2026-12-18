@@ -100,11 +100,21 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
       sampleTimer.current = null;
       setSampling(null);
     }
-    if (ms == null || !audio.current) return;
+    if (ms == null) return;
+    if (!audio.current) {
+      // no audio (pasted transcript): jump to that moment in the transcript instead
+      setPos(ms / 1000);
+      const idx = d.segments.findLastIndex((s) => s.start_ms <= ms);
+      requestAnimationFrame(() => document.querySelector(`[data-seg="${Math.max(0, idx)}"]`)
+        ?.scrollIntoView({ block: "center", behavior: "smooth" }));
+      return;
+    }
     audio.current.currentTime = ms / 1000;
     setPos(ms / 1000);
     audio.current.play().catch(() => {});
   };
+  const playLabel = d.has_audio ? "Play from" : "Show transcript at";
+  const playIcon = d.has_audio ? "▶ " : "";
   const activeIdx = d.segments.findLastIndex((s) => s.start_ms / 1000 <= pos);
   const processing = m.status === "queued" || m.status === "processing";
 
@@ -126,7 +136,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
           </h1>
           <span className="muted">
             {new Date(m.started_at * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
-            {" · "}{m.source === "imported" ? "Imported recording" : `${m.type === "in_person" ? "In-person" : "Online"} meeting`}
+            {" · "}{m.source === "imported" ? "Imported recording" : m.source === "pasted" ? "Pasted transcript" : `${m.type === "in_person" ? "In-person" : "Online"} meeting`}
             {" · "}{templates.find((t) => t.id === (m.template ?? "standard_meeting"))?.name ?? "Standard meeting"}
             {m.language && m.language !== "en" ? ` · ${LANG_NAMES[m.language] ?? m.language.toUpperCase()}` : ""} · {m.duration_ms < 60000 ? "under 1 min" : `${Math.round(m.duration_ms / 60000)} min`} · {d.speakers.length} speakers
           </span>
@@ -237,7 +247,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                     </select>
                   </label>
                   {a.due && <span className="small muted">Due {a.due}</span>}
-                  {a.source_ms != null && <button className="btn small" onClick={() => seek(a.source_ms)}>▶ {fmt(a.source_ms)}</button>}
+                  {a.source_ms != null && <button className="btn small" onClick={() => seek(a.source_ms)}>{playIcon}{fmt(a.source_ms)}</button>}
                 </div>
               ))}
             </div>
@@ -250,7 +260,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                 <li key={x.id}>
                   {x.status === "pending" && <span className="badge warn" style={{ marginRight: 8 }}>Pending</span>}
                   <Rich text={x.text} />{" "}
-                  {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>▶ {fmt(x.source_ms)}</button>}
+                  {x.source_ms != null && <button className="btn small" onClick={() => seek(x.source_ms)}>{playIcon}{fmt(x.source_ms)}</button>}
                 </li>
               ))}
             </ol>
@@ -285,7 +295,7 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                             {p.source_ms != null && " "}
                             {p.source_ms != null && (
                               <button className="ts topic-ts" onClick={() => seek(p.source_ms)}
-                                aria-label={`Play from ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
+                                aria-label={`${playLabel} ${fmt(p.source_ms)}`}>{fmt(p.source_ms)}</button>
                             )}
                           </li>
                         ))}
@@ -313,12 +323,14 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
                   key={`${s.id}-${s.name}`} style={{ flex: "1 1 140px" }}
                   onBlur={(e) => rename(s, e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
                 <span className="small" style={{ color: s.recognized ? "#0B5A54" : "#B45309" }}>
-                  {s.recognized ? `Recognized${s.confidence ? ` (${Math.round(s.confidence * 100)}%)` : ""}` : s.name ? "Named" : "Unknown voice"}
+                  {s.recognized ? `Recognized${s.confidence ? ` (${Math.round(s.confidence * 100)}%)` : ""}` : s.name ? (d.has_audio ? "Named" : "From the text") : "Unknown voice"}
                 </span>
-                <label className="row small" style={{ gap: 6 }} title={s.has_voice ? "" : "No voice sample available for this speaker"}>
-                  <input type="checkbox" checked={!!s.remember} disabled={!s.has_voice}
-                    onChange={(e) => api.updateSpeaker(s.id, { remember: e.target.checked }).then(load)} />Remember voice
-                </label>
+                {d.has_audio && (
+                  <label className="row small" style={{ gap: 6 }} title={s.has_voice ? "" : "No voice sample available for this speaker"}>
+                    <input type="checkbox" checked={!!s.remember} disabled={!s.has_voice}
+                      onChange={(e) => api.updateSpeaker(s.id, { remember: e.target.checked }).then(load)} />Remember voice
+                  </label>
+                )}
                 {!s.name && d.has_audio && s.samples_ms?.length > 0 && (
                   <div className="row small" style={{ flex: "1 1 100%", gap: 6, paddingLeft: 22 }}>
                     <span className="muted">Listen (5 s):</span>
@@ -342,8 +354,8 @@ export default function Report({ id, go }: { id: string; go: (r: Route) => void 
             <h2 style={{ marginBottom: 8 }}>Transcript</h2>
             {d.segments.length === 0 && <span className="muted small">{processing ? "Transcribing…" : "No speech detected."}</span>}
             {d.segments.map((s, i) => (
-              <div key={s.id} className={`line ${i === activeIdx ? "active" : ""}`}>
-                <button className="ts" style={{ alignSelf: "flex-start" }} aria-label={`Play from ${fmt(s.start_ms)}`} onClick={() => seek(s.start_ms)}>{fmt(s.start_ms)}</button>
+              <div key={s.id} data-seg={i} className={`line ${i === activeIdx ? "active" : ""}`}>
+                <button className="ts" style={{ alignSelf: "flex-start" }} aria-label={`${playLabel} ${fmt(s.start_ms)}`} onClick={() => seek(s.start_ms)}>{fmt(s.start_ms)}</button>
                 <div className="col" style={{ gap: 2, minWidth: 0 }}>
                   <span className="who" style={{ color: colorOf(s.speaker_id) }}>{nameOf(s.speaker_id, s.live_label)}{s.is_live ? " · live" : ""}</span>
                   <span className="txt">{s.text}</span>

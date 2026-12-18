@@ -47,6 +47,14 @@ You choose each AI engine in **Settings → AI engines**, and each one can be se
 
   To add your own, put JSON files in `%LOCALAPPDATA%\NoteTaker\templates\` (see `services/ai/notetaker_ai/templates/` for the format).
 - **Import audio.** In the Library, **Import audio…** turns an existing recording (mp3, m4a, wav, mp4, …) into a meeting with transcript, speakers and report. Formats other than WAV need ffmpeg.
+- **Paste a transcript.** In the Library, **Paste transcript…** turns meeting text into a meeting with the same report (summary, action items with suggested owners, decisions, topics) without any audio. You can also open a .txt, .vtt or .srt file. A preview shows the speakers, turns and times it found before anything is created. Supported formats:
+  - Teams, Otter and Fellow copies: a "Name  1:33:39" line, then the words;
+  - WebVTT and SRT captions;
+  - "[01:02] Name: text" and "Name (01:02): text" lines;
+  - plain "Name: text" lines (times are estimated from the length);
+  - plain text (one speaker).
+
+  The original times are kept, and clicking a time jumps to that line of the transcript. The names become people, so the speaker filter finds these meetings, and **Re-run AI** works with any template. The pasted text is saved untouched in the meeting's folder.
 - **Change microphone mid-meeting.** Pick another mic during a recording and it keeps going. If a USB or Bluetooth mic is unplugged, NoteTaker switches to the Windows default mic within about 3 s and tells you.
 - **Cleaner audio.** Quiet microphones are brought to a steady speech level before transcription. A soft limiter handles loud peaks instead of turning the whole recording down. Whisper's voice detection uses tuned settings so silence is not turned into made-up text.
 - **Listen to unknown voices.** Each unnamed speaker gets three "Listen (5 s)" buttons, taken from their clearest moments, so you can hear who it is before typing a name.
@@ -137,7 +145,7 @@ cd apps/desktop && npm run dev                        # open http://localhost:14
 cd services/ai && pip install -e ".[test]" && pytest
 ```
 
-The 70 tests run on Linux and on Windows (in GitHub Actions). They never touch your real Windows Credential Manager. They cover:
+The 82 tests run on Linux and on Windows (in GitHub Actions). They never touch your real Windows Credential Manager. They cover:
 
 - the full meeting flow: record, refine, speakers, report and voice memory across two meetings;
 - aligning a silent loopback track;
@@ -147,6 +155,7 @@ The 70 tests run on Linux and on Windows (in GitHub Actions). They never touch y
 - switching and unplugging microphones, importing WAV and MP3 files, loudness, and upgrading an older database;
 - voice samples, pausing and resuming AI (including mid-processing), meeting languages, the speaker filter and the EOS template;
 - falling back to the CPU when GPU libraries are missing, and processing without a Hugging Face token;
+- pasted transcripts: Teams/Otter, WebVTT, SRT, timed lines, "Name: text", plain text, clock times and the full paste-to-report flow;
 - first-run setup: hardware recommendations, model downloads and their errors, the Hugging Face token check, and Ollama status and model download.
 
 ## Where data lives

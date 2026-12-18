@@ -1,6 +1,7 @@
 """Application service: owns the database, the active recording, live transcription and the processing queue."""
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import shutil
@@ -252,6 +253,30 @@ class Service:
         self.db.update_meeting(mid, duration_ms=dur)
         self.enqueue(mid)
         return self.db.meeting(mid)
+
+    def import_text(self, text: str, title: str | None, template: str | None) -> dict:
+        """A meeting from pasted transcript text (Teams, Otter, Zoom, captions, "Name: text"…). No audio."""
+        from .pipeline import PASTED_FILE
+        from .transcript_text import parse_transcript, to_segments
+
+        if len(text) > 5_000_000:
+            raise ValueError("The text is too long (over 5 MB).")
+        parsed = parse_transcript(text)
+        segments, speakers = to_segments(parsed)
+        tid = self._template_id(template)
+        title = (title or "").strip() or f"Pasted transcript ({', '.join(speakers[:3])}{'…' if len(speakers) > 3 else ''})"
+        meeting = self.db.create_meeting(title, "online", None, tid, source="pasted", status="queued")
+        mid = meeting["id"]
+        path = self.meeting_dir(mid) / PASTED_FILE
+        path.write_text(json.dumps({"format": parsed.format, "estimated_times": parsed.estimated_times,
+                                    "speakers": speakers, "segments": segments}, ensure_ascii=False), "utf-8")
+        (self.meeting_dir(mid) / "pasted.txt").write_text(text, "utf-8")  # the original, untouched
+        self.db.add_track(mid, "transcript", str(path), 0)
+        duration = max(s["end_ms"] for s in segments) - min(s["start_ms"] for s in segments)
+        self.db.update_meeting(mid, duration_ms=duration)
+        self.enqueue(mid)
+        return {**self.db.meeting(mid), "parsed": {"format": parsed.format, "speakers": speakers,
+                                                  "turns": len(segments), "estimated_times": parsed.estimated_times}}
 
     def reprocess(self, mid: str, template: str | None = None) -> None:
         if template:

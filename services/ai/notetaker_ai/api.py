@@ -55,6 +55,12 @@ class TokenBody(BaseModel):
     token: str
 
 
+class TextImportBody(BaseModel):
+    text: str
+    title: str | None = None
+    template: str | None = None
+
+
 class PullBody(BaseModel):
     model: str
 
@@ -248,6 +254,25 @@ def create_app(service: Service | None = None, token: str | None = None) -> Fast
     @app.get("/setup/system")
     def setup_system():
         return setup_mod.system_info()
+
+    @app.post("/meetings/import-text")
+    def import_text(body: TextImportBody):
+        try:
+            return svc.import_text(body.text, body.title, body.template)
+        except ValueError as e:
+            fail(e)
+
+    @app.post("/meetings/preview-text")
+    def preview_text(body: TextImportBody):
+        """What the pasted text will become, before a meeting is created."""
+        from .transcript_text import parse_transcript, to_segments
+        try:
+            p = parse_transcript(body.text)
+        except ValueError as e:
+            fail(e)
+        segs, speakers = to_segments(p)
+        return {"format": p.format, "speakers": speakers, "turns": len(segs), "estimated_times": p.estimated_times,
+                "first": segs[:3], "start_ms": segs[0]["start_ms"], "end_ms": segs[-1]["end_ms"]}
 
     @app.post("/setup/models")
     def setup_models(body: ModelsBody):

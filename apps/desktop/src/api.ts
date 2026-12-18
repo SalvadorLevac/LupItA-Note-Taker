@@ -17,7 +17,7 @@ export interface Meeting {
   topic_names?: string | null;
   progress?: string | null;
   template?: string | null;
-  source?: "recorded" | "imported";
+  source?: "recorded" | "imported" | "pasted";
   language?: string | null;
 }
 
@@ -195,6 +195,11 @@ export const api = {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `${r.status}`);
     return (await r.json()) as Meeting;
   },
+  previewText: (text: string) =>
+    call<{ format: string; speakers: string[]; turns: number; estimated_times: boolean; start_ms: number; end_ms: number }>(
+      "POST", "/meetings/preview-text", { text }),
+  importText: (text: string, title: string, template: string) =>
+    call<Meeting>("POST", "/meetings/import-text", { text, title: title || null, template }),
   pause: (paused: boolean) => call<RecordingStatus>("POST", "/recording/pause", { paused }),
   bookmark: (note: string) => call<{ at_ms: number; note: string }>("POST", "/recording/bookmarks", { note }),
   stop: () => call<Meeting>("POST", "/recording/stop"),

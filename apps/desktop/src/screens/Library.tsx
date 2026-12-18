@@ -3,6 +3,7 @@ import { api, fmt, type Meeting } from "../api";
 import type { Route } from "../App";
 import { useLive } from "../live";
 import TemplatePicker from "../components/TemplatePicker";
+import PasteTranscript from "../components/PasteTranscript";
 
 const FILTERS = [
   ["all", "All meetings"],
@@ -31,6 +32,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
   const [match, setMatch] = useState<"any" | "all">("any");
   const [importing, setImporting] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [pasting, setPasting] = useState(false);
 
   const importFile = async (file: File) => {
     setImporting(`Importing ${file.name}…`);
@@ -77,6 +79,8 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           <TemplatePicker value={importTemplate} onChange={setImportTemplate} label="Template for imports" />
           <button className="btn" disabled={!!importing} onClick={() => fileInput.current?.click()}
             title="Transcribe an existing recording (mp3, m4a, wav, mp4, …)">Import audio…</button>
+          <button className="btn" aria-expanded={pasting} onClick={() => setPasting((p) => !p)}
+            title="Paste the text of a meeting (Teams, Otter, Zoom, captions…) to get notes without audio">Paste transcript…</button>
           <input ref={fileInput} type="file" hidden accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.wma,.webm,.mp4,.mkv,.mov"
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
         </div>
@@ -99,6 +103,8 @@ export default function Library({ go }: { go: (r: Route) => void }) {
           {selected.length > 0 && <button className="btn small" onClick={() => setSelected([])}>Clear</button>}
         </div>
       )}
+      {pasting && <PasteTranscript template={importTemplate} onClose={() => setPasting(false)}
+        onCreated={(m) => { setPasting(false); go({ name: "report", id: m.id }); }} />}
       {importing && <div className="banner">{importing}</div>}
       <div className="row">
         {FILTERS.map(([id, label]) => (
@@ -118,7 +124,7 @@ export default function Library({ go }: { go: (r: Route) => void }) {
                   <div style={{ fontWeight: 600 }}>{m.title}</div>
                   <div className="small muted">{m.topic_names || (m.status === "ready" ? "" : m.progress ?? "")}</div>
                 </td>
-                <td>{m.source === "imported" ? "Imported" : m.type === "in_person" ? "In-person" : "Online"}</td>
+                <td>{m.source === "imported" ? "Imported" : m.source === "pasted" ? "Pasted text" : m.type === "in_person" ? "In-person" : "Online"}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{new Date(m.started_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</td>
                 <td style={{ fontVariantNumeric: "tabular-nums" }}>{m.duration_ms ? fmt(m.duration_ms) : "—"}</td>
                 <td>{m.people || "—"}</td>
